@@ -47,6 +47,33 @@ jobs:
 
           sed -i 's/clock_gettime_return, shift=1/clock_gettime_return shift=1/g' "$file"
 
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("kernel/arch/arm64/crypto/aes-modes.S")
+          s = p.read_text()
+
+          pattern = r"(?m)^[ \t]*ldr[ \t]+q8,[ \t]*=0x30000000200000001[^\n]*$"
+
+          replacement = (
+              "\tmovi\tv8.4s, #0\n"
+              "\tmov\tw7, #1\n"
+              "\tins\tv8.s[0], w7\n"
+              "\tmov\tw7, #2\n"
+              "\tins\tv8.s[1], w7\n"
+              "\tmov\tw7, #3\n"
+              "\tins\tv8.s[2], w7"
+          )
+
+          s, count = re.subn(pattern, replacement, s)
+
+          assert count == 1, "AES patch target mismatch"
+
+          p.write_text(s)
+          print("AES assembler compatibility patch applied")
+          PY
+
           git -C kernel diff --check
           git -C kernel diff | tee compatibility.patch
 
