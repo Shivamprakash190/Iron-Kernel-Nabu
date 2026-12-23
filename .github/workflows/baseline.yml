@@ -74,7 +74,7 @@ jobs:
 
           test "$(cat source-commit.txt)" = "1f9fa708d7f57bf5c4b62329c3129b47ac538af6"
 
-      - name: Apply verified source compatibility fixes
+      - name: Apply seven source compatibility fixes
         shell: bash
         run: |
           set -euxo pipefail
@@ -93,10 +93,10 @@ jobs:
           p.write_text(s.replace(
               old, "clock_gettime_return shift=1"
           ))
+          print("Fix 1 applied: vDSO")
 
           # Fix 2: Explicit AES literal pool.
           # Preserve the original 128-bit constant.
-          # Do not overwrite any general-purpose registers.
           p = root / "arch/arm64/crypto/aes-modes.S"
           s = p.read_text()
 
@@ -117,6 +117,7 @@ jobs:
           s, count = re.subn(pattern, replacement, s)
           assert count == 1, "AES target mismatch"
           p.write_text(s)
+          print("Fix 2 applied: AES")
 
           # Fix 3 and 4: Weak symbol binding.
           for symbol in ("memcpy", "memmove"):
@@ -132,6 +133,7 @@ jobs:
               )
 
               p.write_text(s)
+              print(f"Symbol binding fixed: {symbol}")
 
           # Fix 5: Remove unused local variable.
           p = root / "drivers/vservices/session.c"
@@ -162,9 +164,10 @@ jobs:
           )
 
           p.write_text(s[:start] + block + s[end:])
+          print("Fix 5 applied: unused transport")
 
-          # Fix 6: Use unsigned temporary quota variables.
-          # Keep existing structure definitions unchanged.
+          # Fix 6 and 7: Correct quota and notification
+          # pointer types without changing structures.
           p = root / "drivers/vservices/core_server.c"
           s = p.read_text()
 
@@ -180,9 +183,11 @@ jobs:
           block = block.replace(
               "\tint err;",
               "\tunsigned int out_quota, in_quota;\n"
+              "\tunsigned int out_notify, in_notify;\n"
               "\tint err;"
           )
 
+          # Fix 6: Quota pointer types.
           pattern = (
               r"transport->vt->get_quota_limits"
               r"\(transport,\s*&server->out_quota_remaining,"
@@ -201,10 +206,33 @@ jobs:
           )
 
           assert count == 1, "Quota target mismatch"
+          print("Fix 6 applied: quota pointers")
+
+          # Fix 7: Notification pointer types.
+          # Resolves Build 15 and 16 pointer-sign errors.
+          pattern = (
+              r"transport->vt->get_notify_bits"
+              r"\(transport,\s*&server->out_notify_map_bits,"
+              r"\s*&server->in_notify_map_bits\);"
+          )
+
+          replacement = (
+              "transport->vt->get_notify_bits("
+              "transport, &out_notify, &in_notify);\n"
+              "\tserver->out_notify_map_bits = out_notify;\n"
+              "\tserver->in_notify_map_bits = in_notify;"
+          )
+
+          block, count = re.subn(
+              pattern, replacement, block
+          )
+
+          assert count == 1, "Notify target mismatch"
 
           p.write_text(s[:start] + block + s[end:])
 
-          print("All six compatibility fixes applied.")
+          print("Fix 7 applied: notification pointers")
+          print("All seven compatibility fixes applied.")
           PY
 
           git -C kernel diff --check
@@ -286,6 +314,8 @@ jobs:
             drivers/vservices/core_server.o \
             2>&1 | tee ../preflight.log
 
+          echo "Preflight compilation passed."
+
           # Full kernel compilation.
           make "${args[@]}" -j"$(nproc)" Image \
             2>&1 | tee ../build.log
@@ -302,6 +332,8 @@ jobs:
             > ../kernel-elf.txt
 
           ls -lh out/arch/arm64/boot/Image
+
+          echo "Kernel compilation completed successfully."
 
       - name: Collect diagnostics
         if: always()
