@@ -48,6 +48,56 @@ jobs:
           grep -qx 'CONFIG_MACH_XIAOMI_NABU=y' out/.config
           make "${args[@]}" prepare 2>&1 | tee ../config.log
 
+      - name: Restrict device trees to Nabu
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd kernel
+
+          sed -i '/^dts-dirs += /d' arch/arm64/boot/dts/Makefile
+          sed -i '1a dts-dirs := qcom' arch/arm64/boot/dts/Makefile
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("arch/arm64/boot/dts/qcom/Makefile")
+          s = p.read_text()
+
+          marker = "ifeq ($(CONFIG_ARM64),y)"
+          assert s.count(marker) == 1
+
+          selection = (
+              "dtb-y := sm8150-xiaomi.dtb sm8150-v2-xiaomi.dtb "
+              "sm8150p-xiaomi.dtb sm8150p-v2-xiaomi.dtb\n"
+              "dtbo-y := nabu-sm8150-overlay.dtbo\n"
+          )
+
+          s = s.replace(marker, selection + "\n" + marker)
+          p.write_text(s)
+          PY
+
+          git diff -- arch/arm64/boot/dts > ../device-tree.patch
+
+      - name: Compile Nabu device trees
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd kernel
+          export PATH=/usr/lib/llvm-14/bin:$PATH
+
+          make O=out ARCH=arm64 LLVM=1 \
+            SHELL=/bin/bash \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            -j"$(nproc)" dtbs \
+            2>&1 | tee ../dtb.log
+
+          for file in sm8150-xiaomi.dtb sm8150-v2-xiaomi.dtb sm8150p-xiaomi.dtb sm8150p-v2-xiaomi.dtb nabu-sm8150-overlay.dtbo; do
+            test -s "out/arch/arm64/boot/dts/qcom/$file"
+          done
+
       - name: Compile IronFist
         shell: bash
         run: |
@@ -63,28 +113,6 @@ jobs:
             -j"$(nproc)" Image.gz \
             2>&1 | tee ../build.log
 
-      - name: Compile Nabu device trees
-        timeout-minutes: 15
-        shell: bash
-        run: |
-          set -euxo pipefail
-          cd kernel
-          export PATH=/usr/lib/llvm-14/bin:$PATH
-
-          make O=out ARCH=arm64 LLVM=1 \
-            SHELL=/bin/bash \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            dts-dirs=qcom \
-            dtbo-y="nabu-sm8150-overlay.dtbo" \
-            -j"$(nproc)" dtbs \
-            2>&1 | tee ../dtb.log
-
-          for file in sm8150-xiaomi.dtb sm8150-v2-xiaomi.dtb sm8150p-xiaomi.dtb sm8150p-v2-xiaomi.dtb nabu-sm8150-overlay.dtbo; do
-            test -s "out/arch/arm64/boot/dts/qcom/$file"
-          done
-
       - name: Upload build results
         if: always()
         uses: actions/upload-artifact@v4
@@ -95,6 +123,7 @@ jobs:
             config.log
             build.log
             dtb.log
+            device-tree.patch
             kernel/out/.config
             kernel/out/arch/arm64/boot/Image.gz
             kernel/out/arch/arm64/boot/dts/qcom/*.dtb
