@@ -62,6 +62,7 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             -j"$(nproc)" Image.gz \
             2>&1 | tee ../build.log
+
       - name: Compile Nabu device trees
         timeout-minutes: 15
         shell: bash
@@ -79,7 +80,8 @@ jobs:
             dtbo-y="nabu-sm8150-overlay.dtbo" \
             -j"$(nproc)" dtbs \
             2>&1 | tee ../dtb.log
-      -       - name: Upload build results
+
+      - name: Upload build results
         if: always()
         uses: actions/upload-artifact@v4
         with:
