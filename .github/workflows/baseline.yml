@@ -76,10 +76,14 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             CLANG_TRIPLE=aarch64-linux-gnu- \
-            dtb-y="sm8150-xiaomi.dtb sm8150-v2-xiaomi.dtb sm8150p-xiaomi.dtb sm8150p-v2-xiaomi.dtb" \
+            dts-dirs=qcom \
             dtbo-y="nabu-sm8150-overlay.dtbo" \
             -j"$(nproc)" dtbs \
             2>&1 | tee ../dtb.log
+
+          for file in sm8150-xiaomi.dtb sm8150-v2-xiaomi.dtb sm8150p-xiaomi.dtb sm8150p-v2-xiaomi.dtb nabu-sm8150-overlay.dtbo; do
+            test -s "out/arch/arm64/boot/dts/qcom/$file"
+          done
 
       - name: Upload build results
         if: always()
