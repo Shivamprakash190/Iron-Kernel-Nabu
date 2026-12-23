@@ -62,7 +62,23 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             -j"$(nproc)" Image.gz \
             2>&1 | tee ../build.log
+      - name: Compile Nabu device trees
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd kernel
+          export PATH=/usr/lib/llvm-14/bin:$PATH
 
+          make O=out ARCH=arm64 LLVM=1 \
+            SHELL=/bin/bash \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            dtb-y="sm8150-xiaomi.dtb sm8150-v2-xiaomi.dtb sm8150p-xiaomi.dtb sm8150p-v2-xiaomi.dtb" \
+            dtbo-y="nabu-sm8150-overlay.dtbo" \
+            -j"$(nproc)" dtbs \
+            2>&1 | tee ../dtb.log
       - name: Upload build results
         if: always()
         uses: actions/upload-artifact@v4
