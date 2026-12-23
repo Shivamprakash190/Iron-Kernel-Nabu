@@ -13,8 +13,7 @@ jobs:
     timeout-minutes: 120
 
     steps:
-      - name: Checkout IronFist
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Install dependencies
         run: |
@@ -23,6 +22,8 @@ jobs:
             clang-14 lld-14 llvm-14 \
             gcc-aarch64-linux-gnu \
             gcc-arm-linux-gnueabi \
+            binutils-aarch64-linux-gnu \
+            binutils-arm-linux-gnueabi \
             bc bison flex libssl-dev \
             libelf-dev libncurses-dev \
             device-tree-compiler
@@ -33,14 +34,28 @@ jobs:
           git -C kernel remote add origin https://github.com/ArrowOS-Devices/android_kernel_xiaomi_nabu.git
           git -C kernel fetch --depth=1 origin 1f9fa708d7f57bf5c4b62329c3129b47ac538af6
           git -C kernel checkout --detach FETCH_HEAD
-          git -C kernel rev-parse HEAD | tee source-commit.txt
+          git -C kernel rev-parse HEAD > source-commit.txt
 
       - name: Configure and compile
         shell: bash
         run: |
           set -euxo pipefail
+
           export PATH=/usr/lib/llvm-14/bin:$PATH
+
           clang --version | tee compiler.txt
+
+          printf 'int test(void) { return 0; }\n' > /tmp/test.c
+
+          clang --target=aarch64-linux-gnu \
+            -fintegrated-as \
+            -fstack-protector-strong \
+            -ffreestanding \
+            -c /tmp/test.c \
+            -o /tmp/test.o
+
+          llvm-readelf -h /tmp/test.o
+
           cd kernel
           mkdir -p out
           cp ../arrow_kernel_config.txt out/.config
@@ -48,7 +63,7 @@ jobs:
           args=(
             O=out
             ARCH=arm64
-            CC=clang
+            CC="clang --target=aarch64-linux-gnu"
             LD=ld.lld
             AR=llvm-ar
             NM=llvm-nm
@@ -57,23 +72,33 @@ jobs:
             STRIP=llvm-strip
             HOSTCC=clang
             HOSTCXX=clang++
-            CROSS_COMPILE=aarch64-linux-gnu-
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            CROSS_COMPILE=/usr/bin/aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi-
             CLANG_TRIPLE=aarch64-linux-gnu-
             SHELL=/bin/bash
+            KCFLAGS=-fintegrated-as
+            KAFLAGS=-fintegrated-as
           )
 
-          make "${args[@]}" olddefconfig 2>&1 | tee ../config.log
+          make "${args[@]}" olddefconfig \
+            2>&1 | tee ../config.log
 
-          diff -u ../arrow_kernel_config.txt out/.config > ../config-diff.txt || true
+          diff -u ../arrow_kernel_config.txt \
+            out/.config > ../config-diff.txt || true
 
-          make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee ../build.log
+          make "${args[@]}" V=1 prepare \
+            2>&1 | tee ../prepare.log
+
+          make "${args[@]}" -j"$(nproc)" Image \
+            2>&1 | tee ../build.log
 
           test -s out/arch/arm64/boot/Image
 
-          make "${args[@]}" -s kernelrelease | tee ../kernel-release.txt
+          make "${args[@]}" -s kernelrelease \
+            | tee ../kernel-release.txt
 
-          sha256sum out/arch/arm64/boot/Image | tee ../sha256.txt
+          sha256sum out/arch/arm64/boot/Image \
+            | tee ../sha256.txt
 
       - name: Upload results
         if: always()
@@ -85,6 +110,7 @@ jobs:
             compiler.txt
             config.log
             config-diff.txt
+            prepare.log
             build.log
             kernel-release.txt
             sha256.txt
