@@ -10,8 +10,6 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
-    
-    
 
     steps:
       - name: Install dependencies
@@ -24,25 +22,46 @@ jobs:
           git clone --depth=1 --branch lineage-23.2 https://github.com/LineageOS/android_kernel_xiaomi_sm8150.git kernel
           git -C kernel rev-parse HEAD | tee source-commit.txt
 
-      - name: Configure and build IronFist
+      - name: Configure IronFist
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euxo pipefail
           cd kernel
-          export ARCH=arm64
           export PATH=/usr/lib/llvm-14/bin:$PATH
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-          make O=out CC=clang CLANG_TRIPLE=aarch64-linux-gnu- vendor/sm8150-perf_defconfig
+          args=(
+            O=out
+            ARCH=arm64
+            LLVM=1
+            SHELL=/bin/bash
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            CLANG_TRIPLE=aarch64-linux-gnu-
+          )
+
+          make "${args[@]}" vendor/sm8150-perf_defconfig
 
           scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/xiaomi/nabu.config
 
-          make O=out CC=clang CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig
-
+          make "${args[@]}" olddefconfig
           grep -qx 'CONFIG_MACH_XIAOMI_NABU=y' out/.config
+          make "${args[@]}" prepare 2>&1 | tee ../config.log
 
-          make O=out CC=clang CLANG_TRIPLE=aarch64-linux-gnu- -j"$(nproc)" Image.gz dtbs 2>&1 | tee ../build.log
+      - name: Compile IronFist
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd kernel
+          export PATH=/usr/lib/llvm-14/bin:$PATH
+
+          make O=out ARCH=arm64 LLVM=1 \
+            SHELL=/bin/bash \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            -j"$(nproc)" Image.gz dtbs \
+            2>&1 | tee ../build.log
 
       - name: Upload build results
         if: always()
@@ -51,9 +70,9 @@ jobs:
           name: IronFist-baseline-NOT-FLASHABLE
           path: |
             source-commit.txt
+            config.log
             build.log
             kernel/out/.config
             kernel/out/arch/arm64/boot/Image.gz
           include-hidden-files: true
           if-no-files-found: warn
-          
