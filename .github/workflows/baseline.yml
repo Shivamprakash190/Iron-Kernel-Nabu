@@ -12,10 +12,15 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 360
 
+    env:
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_COMPILERCHECK: content
+
     steps:
       - uses: actions/checkout@v4
 
       - name: Install dependencies
+        timeout-minutes: 60
         shell: bash
         run: |
           set -euxo pipefail
@@ -41,22 +46,35 @@ jobs:
             device-tree-compiler ccache
 
       - name: Restore compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
-          key: ironfist-arrow-clang14-${{ github.sha }}
+          key: ironfist-arrow-clang14-${{ github.sha }}-${{ github.run_id }}
           restore-keys: |
             ironfist-arrow-clang14-
 
       - name: Download original ArrowOS source
+        shell: bash
         run: |
+          set -euxo pipefail
+
           git init kernel
           git -C kernel remote add origin https://github.com/ArrowOS-Devices/android_kernel_xiaomi_nabu.git
-          git -C kernel fetch --depth=1 origin 1f9fa708d7f57bf5c4b62329c3129b47ac538af6
+
+          for attempt in 1 2 3; do
+            if git -C kernel fetch --depth=1 origin 1f9fa708d7f57bf5c4b62329c3129b47ac538af6; then
+              break
+            fi
+            test "$attempt" -lt 3
+            sleep 15
+          done
+
           git -C kernel checkout --detach FETCH_HEAD
           git -C kernel rev-parse HEAD > source-commit.txt
 
-      - name: Apply compiler compatibility fixes
+          test "$(cat source-commit.txt)" = "1f9fa708d7f57bf5c4b62329c3129b47ac538af6"
+
+      - name: Apply verified source compatibility fixes
         shell: bash
         run: |
           set -euxo pipefail
@@ -65,58 +83,139 @@ jobs:
           from pathlib import Path
           import re
 
-          p = Path("kernel/arch/arm64/kernel/vdso/gettimeofday.S")
+          root = Path("kernel")
+
+          # Fix 1: LLVM vDSO macro syntax.
+          p = root / "arch/arm64/kernel/vdso/gettimeofday.S"
           s = p.read_text()
           old = "clock_gettime_return, shift=1"
           assert s.count(old) == 3
-          p.write_text(s.replace(old, "clock_gettime_return shift=1"))
+          p.write_text(s.replace(
+              old, "clock_gettime_return shift=1"
+          ))
 
-          p = Path("kernel/arch/arm64/crypto/aes-modes.S")
+          # Fix 2: Explicit AES literal pool.
+          # Preserve the original 128-bit constant.
+          # Do not overwrite any general-purpose registers.
+          p = root / "arch/arm64/crypto/aes-modes.S"
           s = p.read_text()
-          pattern = r"(?m)^[ \t]*ldr[ \t]+q8,[ \t]*=0x30000000200000001[^\n]*$"
-          replacement = (
-              "\tmovi\tv8.4s, #0\n"
-              "\tmov\tw7, #1\n"
-              "\tins\tv8.s[0], w7\n"
-              "\tmov\tw7, #2\n"
-              "\tins\tv8.s[1], w7\n"
-              "\tmov\tw7, #3\n"
-              "\tins\tv8.s[2], w7"
+
+          pattern = (
+              r"(?m)^[ \t]*ldr[ \t]+q8,"
+              r"[ \t]*=0x30000000200000001[^\n]*$"
           )
+
+          replacement = (
+              "\tldr\tq8, 991f\n"
+              "\tb\t992f\n"
+              "\t.balign 16\n"
+              "991:\n"
+              "\t.octa 0x30000000200000001\n"
+              "992:"
+          )
+
           s, count = re.subn(pattern, replacement, s)
-          assert count == 1
+          assert count == 1, "AES target mismatch"
           p.write_text(s)
 
-          p = Path("kernel/arch/arm64/lib/memcpy.S")
-          s = p.read_text()
-          assert s.count("ENTRY(memcpy)") == 1
-          assert ".weak memcpy" in s
-          s = s.replace("ENTRY(memcpy)", "memcpy:")
-          p.write_text(s)
+          # Fix 3 and 4: Weak symbol binding.
+          for symbol in ("memcpy", "memmove"):
+              p = root / f"arch/arm64/lib/{symbol}.S"
+              s = p.read_text()
 
-          p = Path("kernel/drivers/vservices/session.c")
+              assert s.count(f"ENTRY({symbol})") == 1
+              assert f".weak {symbol}" in s
+
+              s = s.replace(
+                  f"ENTRY({symbol})",
+                  f"\t.align 2\n{symbol}:"
+              )
+
+              p.write_text(s)
+
+          # Fix 5: Remove unused local variable.
+          p = root / "drivers/vservices/session.c"
           s = p.read_text()
+
           start = s.index("int vs_session_handle_message(")
-          end = s.index("EXPORT_SYMBOL_GPL(vs_session_handle_message);", start)
+          end = s.index(
+              "EXPORT_SYMBOL_GPL(vs_session_handle_message);",
+              start
+          )
+
           block = s[start:end]
 
-          assert block.count("struct vs_transport *transport;") == 1
-          assert block.count("transport = session->transport;") == 1
+          assert block.count(
+              "struct vs_transport *transport;"
+          ) == 1
 
-          block = block.replace("\tstruct vs_transport *transport;\n", "")
-          block = block.replace("\ttransport = session->transport;\n", "")
+          assert block.count(
+              "transport = session->transport;"
+          ) == 1
 
-          s = s[:start] + block + s[end:]
-          p.write_text(s)
+          block = block.replace(
+              "\tstruct vs_transport *transport;\n", ""
+          )
 
-          print("All four compatibility patches applied")
+          block = block.replace(
+              "\ttransport = session->transport;\n", ""
+          )
+
+          p.write_text(s[:start] + block + s[end:])
+
+          # Fix 6: Use unsigned temporary quota variables.
+          # Keep existing structure definitions unchanged.
+          p = root / "drivers/vservices/core_server.c"
+          s = p.read_text()
+
+          start = s.index(
+              "static int init_transport_resource_allocation("
+          )
+
+          end = s.index("\n}", start)
+          block = s[start:end]
+
+          assert block.count("\tint err;") == 1
+
+          block = block.replace(
+              "\tint err;",
+              "\tunsigned int out_quota, in_quota;\n"
+              "\tint err;"
+          )
+
+          pattern = (
+              r"transport->vt->get_quota_limits"
+              r"\(transport,\s*&server->out_quota_remaining,"
+              r"\s*&server->in_quota_remaining\);"
+          )
+
+          replacement = (
+              "transport->vt->get_quota_limits("
+              "transport, &out_quota, &in_quota);\n"
+              "\tserver->out_quota_remaining = out_quota;\n"
+              "\tserver->in_quota_remaining = in_quota;"
+          )
+
+          block, count = re.subn(
+              pattern, replacement, block
+          )
+
+          assert count == 1, "Quota target mismatch"
+
+          p.write_text(s[:start] + block + s[end:])
+
+          print("All six compatibility fixes applied.")
           PY
 
           git -C kernel diff --check
           git -C kernel diff | tee compatibility.patch
 
       - name: Configure compiler cache
+        shell: bash
         run: |
+          set -euxo pipefail
+
+          mkdir -p "$CCACHE_DIR"
           ccache --max-size=2G
           ccache --zero-stats
           ccache --show-config
@@ -127,9 +226,7 @@ jobs:
           set -euxo pipefail
 
           export PATH=/usr/lib/llvm-14/bin:$PATH
-          export CCACHE_DIR="$HOME/.cache/ccache"
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
-          export CCACHE_COMPILERCHECK=content
 
           clang --version | tee compiler.txt
 
@@ -146,6 +243,7 @@ jobs:
 
           cd kernel
           mkdir -p out
+
           cp ../arrow_kernel_config.txt out/.config
 
           args=(
@@ -171,12 +269,24 @@ jobs:
           make "${args[@]}" olddefconfig \
             2>&1 | tee ../config.log
 
+          grep -q '^CONFIG_CPU_BIG_ENDIAN=y' out/.config && exit 1
+
           diff -u ../arrow_kernel_config.txt \
             out/.config > ../config-diff.txt || true
 
-          make "${args[@]}" V=1 prepare \
+          timeout 15m make "${args[@]}" V=1 prepare \
             2>&1 | tee ../prepare.log
 
+          # Compile previously failing objects first.
+          make "${args[@]}" -j"$(nproc)" \
+            arch/arm64/lib/memcpy.o \
+            arch/arm64/lib/memmove.o \
+            arch/arm64/crypto/aes-ce.o \
+            drivers/vservices/session.o \
+            drivers/vservices/core_server.o \
+            2>&1 | tee ../preflight.log
+
+          # Full kernel compilation.
           make "${args[@]}" -j"$(nproc)" Image \
             2>&1 | tee ../build.log
 
@@ -188,18 +298,26 @@ jobs:
           sha256sum out/arch/arm64/boot/Image \
             | tee ../sha256.txt
 
+          llvm-readelf -h out/vmlinux \
+            > ../kernel-elf.txt
+
+          ls -lh out/arch/arm64/boot/Image
+
       - name: Collect diagnostics
         if: always()
         shell: bash
         run: |
           ccache -s > cache-stats.txt 2>&1 || true
 
-          for log in config.log prepare.log build.log; do
+          for log in config.log prepare.log preflight.log build.log; do
             if [ -f "$log" ]; then
               echo "=== $log ==="
               grep -nE 'error:|fatal error:|undefined reference|Error [12]' "$log" || true
             fi
           done > errors.txt
+
+          cat errors.txt
+          cat cache-stats.txt
 
       - name: Save compiler cache
         if: always()
@@ -220,14 +338,17 @@ jobs:
             config.log
             config-diff.txt
             prepare.log
+            preflight.log
             build.log
             errors.txt
             cache-stats.txt
             kernel-release.txt
+            kernel-elf.txt
             sha256.txt
             kernel/out/.config
             kernel/out/Module.symvers
             kernel/out/arch/arm64/boot/Image
           include-hidden-files: true
           if-no-files-found: warn
+          retention-days: 14
           
