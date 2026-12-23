@@ -79,7 +79,7 @@ jobs:
             dtbo-y="nabu-sm8150-overlay.dtbo" \
             -j"$(nproc)" dtbs \
             2>&1 | tee ../dtb.log
-      - name: Upload build results
+      -       - name: Upload build results
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -88,7 +88,10 @@ jobs:
             source-commit.txt
             config.log
             build.log
+            dtb.log
             kernel/out/.config
             kernel/out/arch/arm64/boot/Image.gz
+            kernel/out/arch/arm64/boot/dts/qcom/*.dtb
+            kernel/out/arch/arm64/boot/dts/qcom/*.dtbo
           include-hidden-files: true
           if-no-files-found: warn
