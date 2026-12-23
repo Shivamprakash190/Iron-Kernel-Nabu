@@ -1,0 +1,57 @@
+name: IronFist Baseline Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev libelf-dev libncurses-dev device-tree-compiler
+
+      - name: Download kernel source
+        run: |
+          git clone --depth=1 --branch lineage-23.2 https://github.com/LineageOS/android_kernel_xiaomi_sm8150.git kernel
+          git -C kernel rev-parse HEAD | tee source-commit.txt
+
+      - name: Configure and build IronFist
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd kernel
+          export ARCH=arm64
+          export PATH=/usr/lib/llvm-14/bin:$PATH
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          make O=out CC=clang CLANG_TRIPLE=aarch64-linux-gnu- vendor/sm8150-perf_defconfig
+
+          scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/xiaomi/nabu.config
+
+          make O=out CC=clang CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig
+
+          grep -qx 'CONFIG_MACH_XIAOMI_NABU=y' out/.config
+
+          make O=out CC=clang CLANG_TRIPLE=aarch64-linux-gnu- -j"$(nproc)" Image.gz dtbs 2>&1 | tee ../build.log
+
+      - name: Upload build results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: IronFist-baseline-NOT-FLASHABLE
+          path: |
+            source-commit.txt
+            build.log
+            kernel/out/.config
+            kernel/out/arch/arm64/boot/Image.gz
+          include-hidden-files: true
+          if-no-files-found: warn
+          
