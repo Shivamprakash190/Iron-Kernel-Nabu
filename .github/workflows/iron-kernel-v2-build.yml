@@ -17,12 +17,10 @@ jobs:
     steps:
       - name: Checkout Iron Kernel
         uses: actions/checkout@v4
-
       - name: Install toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev libelf-dev libncurses-dev device-tree-compiler
-
       - name: Download pinned ArrowOS kernel
         run: |
           set -euxo pipefail
@@ -31,7 +29,6 @@ jobs:
           git -C kernel fetch --depth=1 origin "$SOURCE_REF"
           git -C kernel checkout --detach FETCH_HEAD
           test "$(git -C kernel rev-parse HEAD)" = "$SOURCE_REF"
-
       - name: Apply Iron Kernel v2 profile
         run: |
           set -euxo pipefail
@@ -62,20 +59,20 @@ jobs:
           config.write_text('\n'.join(out) + '\n')
           PY
           kernel/scripts/config --file kernel/out/.config --set-str LOCALVERSION '-IronKernel-V2' -d LOCALVERSION_AUTO
+          # ArrowOS 4.14 with the Ubuntu clang-14 runner rejects STRONG; keep REGULAR protection.
+          kernel/scripts/config --file kernel/out/.config -d CC_STACKPROTECTOR_STRONG -e CC_STACKPROTECTOR_REGULAR
           grep -qx 'CONFIG_HZ_300=y' kernel/out/.config
           grep -qx 'CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y' kernel/out/.config
-
       - name: Configure and build Image
         run: |
           set -euxo pipefail
           export PATH="$LLVM:$PATH"
           make -C kernel O=out ARCH=arm64 olddefconfig
-          make -C kernel O=out ARCH=arm64             CC='clang --target=aarch64-linux-gnu' LD=ld.lld AR=llvm-ar NM=llvm-nm             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip             CROSS_COMPILE=/usr/bin/aarch64-linux-gnu-             CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi-             CLANG_TRIPLE=aarch64-linux-gnu-             -j"$(nproc)" Image
+          make -C kernel O=out ARCH=arm64 CC='clang --target=aarch64-linux-gnu' LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CROSS_COMPILE=/usr/bin/aarch64-linux-gnu- CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- -j"$(nproc)" Image
           test -s kernel/out/arch/arm64/boot/Image
           make -C kernel O=out ARCH=arm64 kernelrelease | tee kernel-release.txt
           grep -qx '4.14.180-IronKernel-V2' kernel-release.txt
           sha256sum kernel/out/arch/arm64/boot/Image | tee image-sha256.txt
-
       - name: Upload development artifact
         uses: actions/upload-artifact@v4
         with:
