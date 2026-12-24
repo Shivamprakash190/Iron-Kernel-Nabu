@@ -222,6 +222,20 @@ jobs:
           PYTOUCH
           git -C kernel diff --check
           git -C kernel diff > b23-source.patch
+      - name: IronFist B24 LZ4 ZRAM default
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYZRAM'
+          from pathlib import Path
+          p = Path('kernel/drivers/block/zram/zram_drv.c')
+          s = p.read_text()
+          old = 'static const char *default_compressor = "lzo";'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'static const char *default_compressor = "lz4";', 1))
+          PYZRAM
+          git -C kernel diff --check
+          git -C kernel diff > b24-source.patch
       - name: Configure compiler cache
         shell: bash
         run: |
@@ -253,9 +267,10 @@ jobs:
             --set-str LOCALVERSION "-IronFist-Reforged" -d LOCALVERSION_AUTO \
             -e SECURITY_SELINUX -e SECURITY_SELINUX_DEVELOP \
             --set-str CMDLINE "ramoops_memreserve=4M enforcing=0 androidboot.selinux=permissive"
+          scripts/config --file out/.config -e ZRAM -e CRYPTO_LZ4
           args=(O=out ARCH=arm64 LOCALVERSION= CC="ccache clang --target=aarch64-linux-gnu" LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip HOSTCC=clang HOSTCXX=clang++ CROSS_COMPILE=/usr/bin/aarch64-linux-gnu- CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- SHELL=/bin/bash KCFLAGS=-fintegrated-as KAFLAGS=-fintegrated-as)
           make "${args[@]}" olddefconfig 2>&1 | tee ../config.log
-          for opt in KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
+          for opt in ZRAM CRYPTO_LZ4 KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
             grep -qx "CONFIG_${opt}=y" out/.config
           done
           ! grep -q '^CONFIG_KSU_SUSFS=y' out/.config
@@ -319,7 +334,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: IronFist-B23-Reforged-Touch-V1-NOT-FLASHABLE
+          name: IronFist-B24-Reforged-LZ4-NOT-FLASHABLE
           path: |
             source-commit.txt
             bakasu-commit.txt
@@ -327,6 +342,7 @@ jobs:
             compatibility.patch
             b19-source.patch
             b23-source.patch
+            b24-source.patch
             bakasu-compatibility.patch
             bakasu-headers.log
             bakasu-preflight.log
