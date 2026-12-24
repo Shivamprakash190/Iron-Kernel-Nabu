@@ -35,6 +35,19 @@ jobs:
           import android.content.Intent;
           import android.content.IntentFilter;
           import android.media.AudioManager;
+          import android.content.res.Configuration;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.ColorFilter;
+          import android.graphics.Paint;
+          import android.graphics.PixelFormat;
+          import android.graphics.Rect;
+          import android.graphics.RectF;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.InsetDrawable;
+          import android.graphics.drawable.LayerDrawable;
           import android.os.Build;
           import android.util.TypedValue;
           import android.view.Gravity;
@@ -83,8 +96,181 @@ jobs:
                                       && Boolean.TRUE.equals(p.args[0])) schedule(p.thisObject);
                           }
                       });
-                      XposedBridge.log(TAG + ": Android 13 SystemUI hooks registered");
+                      installStyleHooks(lp.classLoader);
+                      XposedBridge.log(TAG + ": Android 13 modern SystemUI hooks registered");
                   } catch (Throwable t) { logOnce(t); }
+              }
+          
+              private static boolean dark(Context c) {
+                  return (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                          == Configuration.UI_MODE_NIGHT_YES;
+              }
+          
+              private static int accent(Context c) {
+                  TypedValue v = new TypedValue();
+                  if (c.getTheme().resolveAttribute(android.R.attr.colorAccent, v, true)) {
+                      try {
+                          if (v.resourceId != 0) return c.getColor(v.resourceId);
+                          if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT
+                                  && v.type <= TypedValue.TYPE_LAST_COLOR_INT) return v.data;
+                      } catch (Throwable ignored) { }
+                  }
+                  return dark(c) ? 0xffc9d5ff : 0xff4f6090;
+              }
+          
+              private static int panelColor(Context c) {
+                  return dark(c) ? 0xff11151d : 0xffeef1f7;
+              }
+          
+              private static int cardColor(Context c) {
+                  return dark(c) ? 0xff1e2531 : 0xffe2e7f1;
+              }
+          
+              private static int rimColor(Context c) {
+                  return dark(c) ? 0xff303b4c : 0xffcbd3e1;
+              }
+          
+              private static int textColor(Context c) {
+                  return dark(c) ? 0xffedf2ff : 0xff182238;
+              }
+          
+              private static GradientDrawable shape(Context c, int color, int radius, boolean stroke) {
+                  GradientDrawable d = new GradientDrawable();
+                  d.setColor(color);
+                  d.setCornerRadius(dp(c, radius));
+                  if (stroke) d.setStroke(Math.max(1, dp(c, 1)), rimColor(c));
+                  return d;
+              }
+          
+              private static void stylePanel(LinearLayout panel) {
+                  Context c = panel.getContext();
+                  // Keep framework padding and the measurable native QS hierarchy unchanged.
+                  int a = panel.getPaddingStart(), b = panel.getPaddingTop();
+                  int e = panel.getPaddingEnd(), f = panel.getPaddingBottom();
+                  Drawable bg = panel.getBackground();
+                  if (!(bg instanceof PanelSurface)) {
+                      panel.setBackground(new PanelSurface(c));
+                      panel.setPaddingRelative(a, b, e, f);
+                  } else {
+                      ((PanelSurface) bg).refresh(c);
+                  }
+              }
+          
+              private static void roundTileDrawable(Drawable drawable, Context c) {
+                  if (drawable == null) return;
+                  if (drawable instanceof GradientDrawable) {
+                      ((GradientDrawable) drawable).setCornerRadius(dp(c, 20));
+                  } else if (drawable instanceof LayerDrawable) {
+                      LayerDrawable l = (LayerDrawable) drawable;
+                      for (int i = 0; i < l.getNumberOfLayers(); i++) {
+                          roundTileDrawable(l.getDrawable(i), c);
+                      }
+                  } else if (drawable instanceof InsetDrawable) {
+                      roundTileDrawable(((InsetDrawable) drawable).getDrawable(), c);
+                  }
+              }
+          
+              private static void installStyleHooks(ClassLoader loader) {
+                  try {
+                      Class<?> tile = Class.forName(SYSUI + ".qs.tileimpl.QSTileViewImpl", false, loader);
+                      XposedBridge.hookAllMethods(tile, "getBackgroundColorForState", new XC_MethodHook() {
+                          @Override protected void afterHookedMethod(MethodHookParam p) {
+                              try {
+                                  if (p.hasThrowable() || p.args.length != 2 || !(p.thisObject instanceof View)
+                                          || !Integer.valueOf(1).equals(p.args[0])
+                                          || Boolean.TRUE.equals(p.args[1])) return;
+                                  Context c = ((View) p.thisObject).getContext();
+                                  // Android's native unavailable/active colors and policy states remain intact.
+                                  if (dark(c)) p.setResult(0xff232b38);
+                              } catch (Throwable t) { logOnce(t); }
+                          }
+                      });
+                      XposedBridge.hookAllMethods(tile, "handleStateChanged", new XC_MethodHook() {
+                          @Override protected void afterHookedMethod(MethodHookParam p) {
+                              try {
+                                  if (p.hasThrowable() || !(p.thisObject instanceof View)) return;
+                                  View v = (View) p.thisObject;
+                                  Object drawable = get(v, "colorBackgroundDrawable");
+                                  if (drawable instanceof Drawable) {
+                                      roundTileDrawable((Drawable) drawable, v.getContext());
+                                  }
+                                  // Keep native ripple, icon tints, click targets, animation, and semantics.
+                                  Object label = get(v, "label");
+                                  if (label instanceof TextView) {
+                                      ((TextView) label).setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                                  }
+                              } catch (Throwable t) { logOnce(t); }
+                          }
+                      });
+                  } catch (Throwable t) { logOnce(t); }
+                  try {
+                      Class<?> notification = Class.forName(
+                              SYSUI + ".statusbar.notification.row.ActivatableNotificationView", false, loader);
+                      XposedBridge.hookAllMethods(notification, "calculateBgColor", new XC_MethodHook() {
+                          @Override protected void afterHookedMethod(MethodHookParam p) {
+                              try {
+                                  if (p.hasThrowable() || !(p.thisObject instanceof View)
+                                          || !(p.getResult() instanceof Integer)) return;
+                                  View v = (View) p.thisObject;
+                                  if (!dark(v.getContext())) return;
+                                  int original = (Integer) p.getResult();
+                                  int normal = field(v, "mNormalColor").getInt(v);
+                                  int tint = field(v, "mBgTint").getInt(v);
+                                  // Only replace default dark cards; preserve media, app tint and overrides.
+                                  if (tint == 0 && original == normal) p.setResult(0xff202633);
+                              } catch (Throwable t) { logOnce(t); }
+                          }
+                      });
+                  } catch (Throwable t) { logOnce(t); }
+              }
+          
+              private static final class PanelSurface extends GradientDrawable {
+                  PanelSurface(Context c) { refresh(c); }
+                  void refresh(Context c) {
+                      setColor(panelColor(c));
+                      setCornerRadius(dp(c, 30));
+                      setStroke(Math.max(1, dp(c, 1)), rimColor(c));
+                  }
+              }
+          
+              private static final class BrightnessSurface extends GradientDrawable {
+                  BrightnessSurface(Context c) { refresh(c); }
+                  void refresh(Context c) {
+                      setColor(cardColor(c));
+                      setCornerRadius(dp(c, 22));
+                  }
+              }
+          
+              private static final class PillTrack extends Drawable {
+                  private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final int height, inactive, active;
+                  PillTrack(Context c) {
+                      height = dp(c, 36);
+                      inactive = dark(c) ? 0xff354154 : 0xffc9d3e4;
+                      active = accent(c);
+                  }
+                  @Override public int getIntrinsicHeight() { return height; }
+                  @Override protected boolean onLevelChange(int level) { invalidateSelf(); return true; }
+                  @Override public void draw(Canvas canvas) {
+                      Rect bounds = getBounds();
+                      float h = Math.min(height, bounds.height());
+                      float top = bounds.exactCenterY() - h / 2f;
+                      RectF full = new RectF(bounds.left, top, bounds.right, top+h);
+                      paint.setColor(inactive);
+                      canvas.drawRoundRect(full, h/2f, h/2f, paint);
+                      if (getLevel() <= 0 || full.width() <= 0) return;
+                      float fraction = Math.min(1f, getLevel() / 10000f);
+                      float fill = full.width() * fraction;
+                      RectF progress = new RectF(full.left, full.top, full.left + fill, full.bottom);
+                      paint.setColor(active);
+                      canvas.drawRoundRect(progress, Math.min(h/2f, fill/2f),
+                              h/2f, paint);
+                  }
+                  @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
+                  @Override public void setColorFilter(ColorFilter filter) {
+                      paint.setColorFilter(filter); invalidateSelf();
+                  }
+                  @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
               }
           
               private static Field field(Object object, String name) throws NoSuchFieldException {
@@ -154,7 +340,7 @@ jobs:
                       if (row == null) {
                           row = new VolumeRow(panel.getContext());
                           panel.addView(row, new LinearLayout.LayoutParams(
-                                  ViewGroup.LayoutParams.MATCH_PARENT, dp(panel.getContext(), 52)));
+                                  ViewGroup.LayoutParams.MATCH_PARENT, dp(panel.getContext(), 64)));
                           added = true;
                       }
                       if (row.getParent() != panel) return;
@@ -172,6 +358,19 @@ jobs:
                           panel.requestLayout();
                           panel.invalidate();
                       }
+                      try {
+                          stylePanel(panel);
+                          Context context = panel.getContext();
+                          if (!(brightness.getBackground() instanceof BrightnessSurface)) {
+                              int a = brightness.getPaddingStart(), b = brightness.getPaddingTop();
+                              int e = brightness.getPaddingEnd(), f = brightness.getPaddingBottom();
+                              brightness.setBackground(new BrightnessSurface(context));
+                              brightness.setPaddingRelative(a,b,e,f);
+                          } else {
+                              ((BrightnessSurface) brightness.getBackground()).refresh(context);
+                          }
+                          row.refreshTheme();
+                      } catch (Throwable t) { logOnce(t); }
                       row.refresh();
                       if (!loggedSuccess) {
                           loggedSuccess = true;
@@ -197,7 +396,10 @@ jobs:
               private static final class VolumeRow extends LinearLayout {
                   private final AudioManager audio;
                   private final SeekBar slider;
+                  private final TextView title;
                   private final TextView percent;
+                  private boolean themeReady;
+                  private int lastAccent, lastCard, lastText;
                   private boolean receiverRegistered;
                   private boolean dragging;
           
@@ -212,17 +414,27 @@ jobs:
                       setTag(ROW_TAG);
                       setOrientation(HORIZONTAL);
                       setGravity(Gravity.CENTER_VERTICAL);
-                      setPaddingRelative(dp(c, 8), 0, dp(c, 8), 0);
+                      setPaddingRelative(dp(c, 14), 0, dp(c, 14), 0);
                       audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
           
-                      TextView title = new TextView(c);
-                      title.setText("Media volume");
+                      title = new TextView(c);
+                      title.setText("Volume");
+                      title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                       title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                       title.setSingleLine(true);
                       addView(title, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
           
                       slider = new SeekBar(c);
                       slider.setContentDescription("Media volume");
+                      slider.setSplitTrack(false);
+                      slider.setPadding(0, 0, 0, 0);
+                      slider.setMinHeight(dp(c, 36));
+                      slider.setMaxHeight(dp(c, 36));
+                      GradientDrawable transparentThumb = new GradientDrawable();
+                      transparentThumb.setColor(Color.TRANSPARENT);
+                      transparentThumb.setSize(dp(c, 2), dp(c, 36));
+                      slider.setThumb(transparentThumb);
+                      slider.setThumbOffset(0);
                       LayoutParams seekParams = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
                       seekParams.setMarginStart(dp(c, 8));
                       seekParams.setMarginEnd(dp(c, 8));
@@ -231,9 +443,11 @@ jobs:
                       percent = new TextView(c);
                       percent.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                       percent.setGravity(Gravity.END);
+                      percent.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                       percent.setMinWidth(dp(c, 40));
                       addView(percent, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
           
+                      refreshTheme();
                       slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                           @Override public void onStartTrackingTouch(SeekBar b) {
                               dragging = true;
@@ -278,6 +492,20 @@ jobs:
                       }
                       dragging = false;
                       super.onDetachedFromWindow();
+                  }
+          
+                  void refreshTheme() {
+                      Context c = getContext();
+                      int a = accent(c), b = cardColor(c), t = textColor(c);
+                      if (themeReady && a == lastAccent && b == lastCard && t == lastText) return;
+                      themeReady = true;
+                      lastAccent = a; lastCard = b; lastText = t;
+                      int ps = getPaddingStart(), pt = getPaddingTop(), pe = getPaddingEnd(), pb = getPaddingBottom();
+                      setBackground(shape(c,b,22,false));
+                      setPaddingRelative(ps,pt,pe,pb);
+                      title.setTextColor(t);
+                      percent.setTextColor(t);
+                      slider.setProgressDrawable(new PillTrack(c));
                   }
           
                   void refresh() {
@@ -335,6 +563,8 @@ jobs:
                   public Object thisObject;
                   public Object[] args;
                   public boolean hasThrowable() { throw new UnsupportedOperationException(); }
+                  public Object getResult() { throw new UnsupportedOperationException(); }
+                  public void setResult(Object result) { throw new UnsupportedOperationException(); }
               }
               public class Unhook {}
               protected void afterHookedMethod(MethodHookParam p) throws Throwable {}
@@ -363,12 +593,12 @@ jobs:
           cat > "$ROOT/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="com.ironfist.controlpanel"
-              android:versionCode="1" android:versionName="1.0-alpha1">
+              android:versionCode="2" android:versionName="1.1-alpha2">
               <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/>
               <application android:label="IronFist Control Panel" android:allowBackup="false"
                   android:hasCode="true">
                   <meta-data android:name="xposedmodule" android:value="true"/>
-                  <meta-data android:name="xposeddescription" android:value="Android 13 SystemUI bottom brightness and media volume sliders"/>
+                  <meta-data android:name="xposeddescription" android:value="Android 13 modern Quick Settings and bottom control sliders"/>
                   <meta-data android:name="xposedminversion" android:value="82"/>
                   <meta-data android:name="xposedscope" android:value="com.android.systemui"/>
               </application>
@@ -386,7 +616,7 @@ jobs:
           "$BT/zipalign" -f 4 "$ROOT/unaligned.apk" "$ROOT/aligned.apk"
           keytool -genkeypair -noprompt -keystore "$ROOT/debug.jks" -storepass android -keypass android \
             -alias ironfist-debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=IronFist Local Test"
-          DEST="$ROOT/IronFist-Control-Panel-v1.0-alpha1.apk"
+          DEST="$ROOT/IronFist-Control-Panel-v1.1-alpha2.apk"
           "$BT/apksigner" sign --ks "$ROOT/debug.jks" --ks-pass pass:android --key-pass pass:android --out "$DEST" "$ROOT/aligned.apk"
           "$BT/apksigner" verify --verbose "$DEST"
           "$BT/zipalign" -c 4 "$DEST"
@@ -397,11 +627,11 @@ jobs:
           echo "Built $DEST"
           IRONFIST_BUILD
           cat > android/control-panel/README.md <<'IRONFIST_README'
-          # IronFist Control Panel — Android 13 experimental alpha
+          # IronFist Control Panel — Android 13 experimental modern alpha
           
           This is a narrow LSPosed module for the inspected Xiaomi Pad 5 SystemUI APK (API 33).
-          It reorders the existing brightness view after full Quick Settings content and adds
-          an accessible media volume SeekBar. On larger tablet layouts, the sliders appear
+          It restyles the Quick Settings panel and dark-mode tiles and default notification cards,
+          keeps native brightness controls, and adds a matching filled media volume rail. On larger tablet layouts, the sliders appear
           after tiles in the Quick Settings content, not pinned to the screen's bottom edge.
           
           The user-supplied APK SHA-256 was
@@ -414,7 +644,7 @@ jobs:
              gaming modules while testing to isolate issues.
           2. Download the signed APK from the GitHub Actions artifact. Extract the APK from
              the artifact ZIP; do not flash the ZIP in BakaSU.
-          3. Install the APK normally. In LSPosed Modules, enable IronFist Control Panel and
+          3. Disable and uninstall v1.0-alpha1 first (test signing key differs), then install the new APK. In LSPosed Modules, enable IronFist Control Panel and
              scope only System UI (com.android.systemui). Reboot.
           4. Check expanded Quick Settings, screen rotation, Bluetooth volume, brightness,
              automatic brightness, lockscreen and stylus. Test hardware volume buttons too.
@@ -438,9 +668,9 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: IronFist-Control-Panel-v1.0-alpha1
+          name: IronFist-Control-Panel-v1.1-alpha2
           path: |
-            android/control-panel/build/IronFist-Control-Panel-v1.0-alpha1.apk
+            android/control-panel/build/IronFist-Control-Panel-v1.1-alpha2.apk
             android/control-panel/build/SHA256SUMS.txt
             android/control-panel/PanelHook.java
             android/control-panel/build.sh
