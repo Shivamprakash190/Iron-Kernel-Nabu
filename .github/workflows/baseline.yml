@@ -74,7 +74,7 @@ jobs:
 
           test "$(cat source-commit.txt)" = "1f9fa708d7f57bf5c4b62329c3129b47ac538af6"
 
-      - name: Apply seven source compatibility fixes
+      - name: Apply eight source compatibility fixes
         shell: bash
         run: |
           set -euxo pipefail
@@ -96,7 +96,7 @@ jobs:
           print("Fix 1 applied: vDSO")
 
           # Fix 2: Explicit AES literal pool.
-          # Preserve the original 128-bit constant.
+          # Preserve original 128-bit constant.
           p = root / "arch/arm64/crypto/aes-modes.S"
           s = p.read_text()
 
@@ -119,8 +119,10 @@ jobs:
           p.write_text(s)
           print("Fix 2 applied: AES")
 
-          # Fix 3 and 4: Weak symbol binding.
-          for symbol in ("memcpy", "memmove"):
+          # Fix 3, 4 and 8:
+          # Correct weak symbol binding for
+          # memcpy, memmove and memset.
+          for symbol in ("memcpy", "memmove", "memset"):
               p = root / f"arch/arm64/lib/{symbol}.S"
               s = p.read_text()
 
@@ -166,8 +168,8 @@ jobs:
           p.write_text(s[:start] + block + s[end:])
           print("Fix 5 applied: unused transport")
 
-          # Fix 6 and 7: Correct quota and notification
-          # pointer types without changing structures.
+          # Fix 6 and 7:
+          # Correct quota and notification pointer types.
           p = root / "drivers/vservices/core_server.c"
           s = p.read_text()
 
@@ -209,7 +211,6 @@ jobs:
           print("Fix 6 applied: quota pointers")
 
           # Fix 7: Notification pointer types.
-          # Resolves Build 15 and 16 pointer-sign errors.
           pattern = (
               r"transport->vt->get_notify_bits"
               r"\(transport,\s*&server->out_notify_map_bits,"
@@ -232,7 +233,7 @@ jobs:
           p.write_text(s[:start] + block + s[end:])
 
           print("Fix 7 applied: notification pointers")
-          print("All seven compatibility fixes applied.")
+          print("All eight compatibility fixes applied.")
           PY
 
           git -C kernel diff --check
@@ -305,10 +306,12 @@ jobs:
           timeout 15m make "${args[@]}" V=1 prepare \
             2>&1 | tee ../prepare.log
 
-          # Compile previously failing objects first.
+          # Preflight: compile all previously failing
+          # objects, including the new memset fix.
           make "${args[@]}" -j"$(nproc)" \
             arch/arm64/lib/memcpy.o \
             arch/arm64/lib/memmove.o \
+            arch/arm64/lib/memset.o \
             arch/arm64/crypto/aes-ce.o \
             drivers/vservices/session.o \
             drivers/vservices/core_server.o \
