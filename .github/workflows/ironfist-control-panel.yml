@@ -1,0 +1,442 @@
+name: IronFist Control Panel APK
+on:
+  push:
+    branches: [ironfist-control-panel]
+    paths:
+      - 'android/control-panel/**'
+      - '.github/workflows/ironfist-control-panel.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-33' 'build-tools;34.0.0'
+      - name: Build and verify signed APK
+        run: |
+          mkdir -p android/control-panel
+          cat > android/control-panel/PanelHook.java <<'IRONFIST_JAVA'
+          package com.ironfist.controlpanel;
+          
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.media.AudioManager;
+          import android.os.Build;
+          import android.util.TypedValue;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.LinearLayout;
+          import android.widget.SeekBar;
+          import android.widget.TextView;
+          import java.lang.reflect.Field;
+          import de.robv.android.xposed.IXposedHookLoadPackage;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+          
+          public final class PanelHook implements IXposedHookLoadPackage {
+              private static final String TAG = "IronFistControlPanel";
+              private static final String SYSUI = "com.android.systemui";
+              private static final String PANEL = SYSUI + ".qs.QSPanel";
+              private static final String ROW_TAG = "ironfist.controlpanel.media.row";
+              private static boolean loggedFailure;
+              private static boolean loggedSuccess;
+          
+              @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
+                  if (Build.VERSION.SDK_INT != 33
+                          || !SYSUI.equals(lp.packageName)
+                          || !SYSUI.equals(lp.processName)) return;
+                  try {
+                      Class<?> controller = Class.forName(SYSUI + ".qs.QSPanelController",
+                              false, lp.classLoader);
+                      Class<?> base = Class.forName(SYSUI + ".qs.QSPanelControllerBase",
+                              false, lp.classLoader);
+                      // Narrow hooks on the methods verified in the supplied Android 13 APK.
+                      XposedBridge.hookAllMethods(controller, "onViewAttached", new XC_MethodHook() {
+                          @Override protected void afterHookedMethod(MethodHookParam p) {
+                              if (!p.hasThrowable()) schedule(p.thisObject);
+                          }
+                      });
+                      XposedBridge.hookAllMethods(base, "switchTileLayout", new XC_MethodHook() {
+                          @Override protected void afterHookedMethod(MethodHookParam p) {
+                              if (!p.hasThrowable()) schedule(p.thisObject);
+                          }
+                      });
+                      XposedBridge.hookAllMethods(base, "setExpanded", new XC_MethodHook() {
+                          @Override protected void afterHookedMethod(MethodHookParam p) {
+                              if (!p.hasThrowable() && p.args.length == 1
+                                      && Boolean.TRUE.equals(p.args[0])) schedule(p.thisObject);
+                          }
+                      });
+                      XposedBridge.log(TAG + ": Android 13 SystemUI hooks registered");
+                  } catch (Throwable t) { logOnce(t); }
+              }
+          
+              private static Field field(Object object, String name) throws NoSuchFieldException {
+                  for (Class<?> c = object.getClass(); c != null; c = c.getSuperclass()) {
+                      try {
+                          Field f = c.getDeclaredField(name);
+                          f.setAccessible(true);
+                          return f;
+                      } catch (NoSuchFieldException ignored) { }
+                  }
+                  throw new NoSuchFieldException(name);
+              }
+          
+              private static Object get(Object object, String name) throws Exception {
+                  return field(object, name).get(object);
+              }
+          
+              private static void logOnce(Throwable t) {
+                  if (!loggedFailure) {
+                      loggedFailure = true;
+                      XposedBridge.log(TAG + ": unsupported layout or operation; " + t);
+                  }
+              }
+          
+              private static void schedule(Object controller) {
+                  try {
+                      Object candidate = get(controller, "mView");
+                      // Do not touch QuickQSPanel, lockscreen, other apps or unrelated services.
+                      if (!(candidate instanceof LinearLayout)
+                              || !PANEL.equals(candidate.getClass().getName())) return;
+                      LinearLayout panel = (LinearLayout) candidate;
+                      panel.post(() -> {
+                          try {
+                              if (panel.isAttachedToWindow()) arrange(panel);
+                          } catch (Throwable t) { logOnce(t); }
+                      });
+                  } catch (Throwable t) { logOnce(t); }
+              }
+          
+              private static void arrange(LinearLayout panel) throws Throwable {
+                  Object candidate = get(panel, "mBrightnessView");
+                  Object tileLayout = get(panel, "mTileLayout");
+                  if (!(candidate instanceof View) || !(tileLayout instanceof View)) return;
+                  View brightness = (View) candidate;
+                  if (brightness.getParent() != panel
+                          || panel.getChildCount() < 2
+                          || panel.getOrientation() != LinearLayout.VERTICAL) return;
+          
+                  // The tile layout can be nested in the horizontal container in landscape.
+                  View topTile = (View) tileLayout;
+                  while (topTile.getParent() instanceof View && topTile.getParent() != panel) {
+                      topTile = (View) topTile.getParent();
+                  }
+                  if (topTile.getParent() != panel || topTile == brightness) return;
+          
+                  Field startField = field(panel, "mMovableContentStartIndex");
+                  int oldStart = startField.getInt(panel);
+                  int oldIndex = panel.indexOfChild(brightness);
+                  if (oldIndex < 0 || oldStart < 0 || oldStart > panel.getChildCount()) return;
+          
+                  View existing = panel.findViewWithTag(ROW_TAG);
+                  if (existing != null && !(existing instanceof VolumeRow)) return;
+                  VolumeRow row = (VolumeRow) existing;
+                  boolean added = false;
+                  boolean adjusted = false;
+                  try {
+                      if (row == null) {
+                          row = new VolumeRow(panel.getContext());
+                          panel.addView(row, new LinearLayout.LayoutParams(
+                                  ViewGroup.LayoutParams.MATCH_PARENT, dp(panel.getContext(), 52)));
+                          added = true;
+                      }
+                      if (row.getParent() != panel) return;
+                      // AOSP counted the original top brightness view among fixed leading children.
+                      // Reduce that count only when relocating it from that region.
+                      if (oldIndex < oldStart) {
+                          startField.setInt(panel, oldStart - 1);
+                          adjusted = true;
+                      }
+                      int last = panel.getChildCount() - 1;
+                      if (panel.indexOfChild(brightness) != last - 1
+                              || panel.indexOfChild(row) != last) {
+                          brightness.bringToFront();
+                          row.bringToFront();
+                          panel.requestLayout();
+                          panel.invalidate();
+                      }
+                      row.refresh();
+                      if (!loggedSuccess) {
+                          loggedSuccess = true;
+                          XposedBridge.log(TAG + ": native brightness and media row placed after QS content");
+                      }
+                  } catch (Throwable t) {
+                      // Best-effort rollback of changes from this pass only.
+                      if (adjusted) startField.setInt(panel, oldStart);
+                      if (added && row != null && row.getParent() == panel) panel.removeView(row);
+                      if (panel.indexOfChild(brightness) != oldIndex && oldIndex >= 0) {
+                          ViewGroup.LayoutParams original = brightness.getLayoutParams();
+                          panel.removeView(brightness);
+                          panel.addView(brightness, Math.min(oldIndex, panel.getChildCount()), original);
+                      }
+                      throw t;
+                  }
+              }
+          
+              private static int dp(Context c, int n) {
+                  return Math.round(n * c.getResources().getDisplayMetrics().density);
+              }
+          
+              private static final class VolumeRow extends LinearLayout {
+                  private final AudioManager audio;
+                  private final SeekBar slider;
+                  private final TextView percent;
+                  private boolean receiverRegistered;
+                  private boolean dragging;
+          
+                  private final BroadcastReceiver receiver = new BroadcastReceiver() {
+                      @Override public void onReceive(Context context, Intent intent) {
+                          if (!dragging) refresh();
+                      }
+                  };
+          
+                  VolumeRow(Context c) {
+                      super(c);
+                      setTag(ROW_TAG);
+                      setOrientation(HORIZONTAL);
+                      setGravity(Gravity.CENTER_VERTICAL);
+                      setPaddingRelative(dp(c, 8), 0, dp(c, 8), 0);
+                      audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+          
+                      TextView title = new TextView(c);
+                      title.setText("Media volume");
+                      title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                      title.setSingleLine(true);
+                      addView(title, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+          
+                      slider = new SeekBar(c);
+                      slider.setContentDescription("Media volume");
+                      LayoutParams seekParams = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+                      seekParams.setMarginStart(dp(c, 8));
+                      seekParams.setMarginEnd(dp(c, 8));
+                      addView(slider, seekParams);
+          
+                      percent = new TextView(c);
+                      percent.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                      percent.setGravity(Gravity.END);
+                      percent.setMinWidth(dp(c, 40));
+                      addView(percent, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+          
+                      slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                          @Override public void onStartTrackingTouch(SeekBar b) {
+                              dragging = true;
+                              if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                          }
+                          @Override public void onStopTrackingTouch(SeekBar b) {
+                              dragging = false;
+                              if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                              refresh();
+                          }
+                          @Override public void onProgressChanged(SeekBar b, int value, boolean fromUser) {
+                              if (!fromUser || audio == null) return;
+                              try {
+                                  // Standard Android media-volume API; never changes safe-volume policy.
+                                  audio.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0);
+                                  showPercent(audio.getStreamVolume(AudioManager.STREAM_MUSIC));
+                              } catch (Throwable t) { logOnce(t); }
+                          }
+                      });
+                      refresh();
+                  }
+          
+                  @Override protected void onAttachedToWindow() {
+                      super.onAttachedToWindow();
+                      try {
+                          if (!receiverRegistered) {
+                              IntentFilter filter = new IntentFilter("android.media.VOLUME_CHANGED_ACTION");
+                              filter.addAction("android.media.STREAM_DEVICES_CHANGED_ACTION");
+                              filter.addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+                              getContext().registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                              receiverRegistered = true;
+                          }
+                      } catch (Throwable t) { logOnce(t); }
+                      refresh();
+                  }
+          
+                  @Override protected void onDetachedFromWindow() {
+                      if (receiverRegistered) {
+                          try { getContext().unregisterReceiver(receiver); }
+                          catch (Throwable t) { logOnce(t); }
+                          receiverRegistered = false;
+                      }
+                      dragging = false;
+                      super.onDetachedFromWindow();
+                  }
+          
+                  void refresh() {
+                      if (audio == null || dragging) return;
+                      try {
+                          int min = audio.getStreamMinVolume(AudioManager.STREAM_MUSIC);
+                          int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                          int current = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+                          slider.setMin(min);
+                          slider.setMax(max);
+                          slider.setProgress(current);
+                          slider.setEnabled(!audio.isVolumeFixed() && max > min);
+                          showPercent(current);
+                      } catch (Throwable t) { logOnce(t); }
+                  }
+          
+                  private void showPercent(int value) {
+                      int range = slider.getMax() - slider.getMin();
+                      int p = range <= 0 ? 0 : Math.round(100f * (value - slider.getMin()) / range);
+                      percent.setText(Math.max(0, Math.min(100, p)) + "%");
+                  }
+              }
+          }
+          IRONFIST_JAVA
+          cat > android/control-panel/build.sh <<'IRONFIST_BUILD'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$(dirname "$0")"
+          : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-}}"
+          : "${ANDROID_HOME:?Android SDK required}"
+          PLATFORM="$ANDROID_HOME/platforms/android-33/android.jar"
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          [[ -f "$PLATFORM" && -x "$BT/d8" && -x "$BT/aapt2" ]] || {
+            echo 'Install platforms;android-33 and build-tools;34.0.0 first'; exit 1;
+          }
+          ROOT="$PWD/build"
+          rm -rf "$ROOT"
+          mkdir -p "$ROOT"/{stubsrc/de/robv/android/xposed/callbacks,stubclasses,classes,dex,assets}
+          STUBS="$ROOT/stubsrc/de/robv/android/xposed"
+          # Compile-only API signatures; never include these stubs in the APK.
+          cat > "$STUBS/IXposedHookLoadPackage.java" <<'JAVA'
+          package de.robv.android.xposed;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+          public interface IXposedHookLoadPackage {
+              void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) throws Throwable;
+          }
+          JAVA
+          cat > "$STUBS/XC_MethodHook.java" <<'JAVA'
+          package de.robv.android.xposed;
+          public abstract class XC_MethodHook {
+              public XC_MethodHook() {}
+              public static class MethodHookParam {
+                  public Object thisObject;
+                  public Object[] args;
+                  public boolean hasThrowable() { throw new UnsupportedOperationException(); }
+              }
+              public class Unhook {}
+              protected void afterHookedMethod(MethodHookParam p) throws Throwable {}
+          }
+          JAVA
+          cat > "$STUBS/XposedBridge.java" <<'JAVA'
+          package de.robv.android.xposed;
+          import java.util.Set;
+          public final class XposedBridge {
+              public static Set<XC_MethodHook.Unhook> hookAllMethods(Class<?> target, String name, XC_MethodHook callback) {
+                  throw new UnsupportedOperationException();
+              }
+              public static void log(String message) { throw new UnsupportedOperationException(); }
+          }
+          JAVA
+          cat > "$STUBS/callbacks/XC_LoadPackage.java" <<'JAVA'
+          package de.robv.android.xposed.callbacks;
+          public abstract class XC_LoadPackage {
+              public static class LoadPackageParam {
+                  public String packageName;
+                  public String processName;
+                  public ClassLoader classLoader;
+              }
+          }
+          JAVA
+          cat > "$ROOT/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.ironfist.controlpanel"
+              android:versionCode="1" android:versionName="1.0-alpha1">
+              <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/>
+              <application android:label="IronFist Control Panel" android:allowBackup="false"
+                  android:hasCode="true">
+                  <meta-data android:name="xposedmodule" android:value="true"/>
+                  <meta-data android:name="xposeddescription" android:value="Android 13 SystemUI bottom brightness and media volume sliders"/>
+                  <meta-data android:name="xposedminversion" android:value="82"/>
+                  <meta-data android:name="xposedscope" android:value="com.android.systemui"/>
+              </application>
+          </manifest>
+          XML
+          echo com.ironfist.controlpanel.PanelHook > "$ROOT/assets/xposed_init"
+          
+          find "$ROOT/stubsrc" -name '*.java' -print0 | xargs -0 javac --release 8 -d "$ROOT/stubclasses"
+          jar cf "$ROOT/xposed-api-stubs.jar" -C "$ROOT/stubclasses" .
+          javac -source 8 -target 8 -cp "$PLATFORM:$ROOT/xposed-api-stubs.jar" -d "$ROOT/classes" PanelHook.java
+          jar cf "$ROOT/module-code.jar" -C "$ROOT/classes" .
+          "$BT/d8" --release --min-api 33 --lib "$PLATFORM" --classpath "$ROOT/xposed-api-stubs.jar" --output "$ROOT/dex" "$ROOT/module-code.jar"
+          "$BT/aapt2" link -I "$PLATFORM" --manifest "$ROOT/AndroidManifest.xml" -A "$ROOT/assets" -o "$ROOT/unaligned.apk"
+          zip -q -j "$ROOT/unaligned.apk" "$ROOT/dex/classes.dex"
+          "$BT/zipalign" -f 4 "$ROOT/unaligned.apk" "$ROOT/aligned.apk"
+          keytool -genkeypair -noprompt -keystore "$ROOT/debug.jks" -storepass android -keypass android \
+            -alias ironfist-debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=IronFist Local Test"
+          DEST="$ROOT/IronFist-Control-Panel-v1.0-alpha1.apk"
+          "$BT/apksigner" sign --ks "$ROOT/debug.jks" --ks-pass pass:android --key-pass pass:android --out "$DEST" "$ROOT/aligned.apk"
+          "$BT/apksigner" verify --verbose "$DEST"
+          "$BT/zipalign" -c 4 "$DEST"
+          "$BT/aapt2" dump badging "$DEST"
+          unzip -t "$DEST"
+          unzip -p "$DEST" assets/xposed_init
+          (cd "$ROOT" && sha256sum "$(basename "$DEST")" > SHA256SUMS.txt)
+          echo "Built $DEST"
+          IRONFIST_BUILD
+          cat > android/control-panel/README.md <<'IRONFIST_README'
+          # IronFist Control Panel — Android 13 experimental alpha
+          
+          This is a narrow LSPosed module for the inspected Xiaomi Pad 5 SystemUI APK (API 33).
+          It reorders the existing brightness view after full Quick Settings content and adds
+          an accessible media volume SeekBar. On larger tablet layouts, the sliders appear
+          after tiles in the Quick Settings content, not pinned to the screen's bottom edge.
+          
+          The user-supplied APK SHA-256 was
+          b8db33f5c44d35c3dfacc0dbe6a020a57d20fe9d2f0ea70a4934e06bae43b221.
+          The module checks Android SDK and SystemUI process and verified class/field names.
+          It does not check that SHA at runtime. It is not for other Android versions or ROMs.
+          
+          ## Install experimental APK
+          1. Keep a working recovery and boot image backup before testing. Disable unrelated
+             gaming modules while testing to isolate issues.
+          2. Download the signed APK from the GitHub Actions artifact. Extract the APK from
+             the artifact ZIP; do not flash the ZIP in BakaSU.
+          3. Install the APK normally. In LSPosed Modules, enable IronFist Control Panel and
+             scope only System UI (com.android.systemui). Reboot.
+          4. Check expanded Quick Settings, screen rotation, Bluetooth volume, brightness,
+             automatic brightness, lockscreen and stylus. Test hardware volume buttons too.
+          5. If the feature fails or SystemUI is unstable, disable this module from LSPosed,
+             reboot and uninstall the APK. If the UI is unusable, use your known working
+             recovery/LSPosed safe-mode procedure to disable LSPosed. Do not flash a modified
+             SystemUI APK or alter device security settings.
+          
+          No networking, kernel tuning, device spoofing, extra permissions, or changes to
+          Android safe-volume policy. The original SystemUI APK is not replaced.
+          No signature-bypass patches. Build uses compile-only handwritten signatures for
+          the public legacy Xposed API; the stubs are not packaged. The build creates an
+          ephemeral local test signing key, so later independently built APKs may require
+          uninstalling this alpha first. No on-device UI validation is claimed.
+          
+          ## Build
+          Android SDK platform 33, build-tools 34.0.0, Java 17, bash and zip/unzip are needed.
+          Run `bash build.sh`. The workflow builds and uploads an APK plus checksum.
+          IRONFIST_README
+          bash android/control-panel/build.sh
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: IronFist-Control-Panel-v1.0-alpha1
+          path: |
+            android/control-panel/build/IronFist-Control-Panel-v1.0-alpha1.apk
+            android/control-panel/build/SHA256SUMS.txt
+            android/control-panel/PanelHook.java
+            android/control-panel/build.sh
+            android/control-panel/README.md
+          if-no-files-found: error
