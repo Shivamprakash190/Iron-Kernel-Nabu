@@ -1,0 +1,57 @@
+name: IronFist HyperOS Toolkit APK
+on:
+  push:
+    branches: [ironfist-control-panel]
+    paths: ['.github/workflows/ironfist-toolkit.yml']
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - name: Build Toolkit APK
+        run: |
+          set -e
+          mkdir -p android/toolkit/build/{classes,dex,res/values}
+          cat > android/toolkit/IronToolkit.java <<'JAVA'
+          package com.ironfist.toolkit;
+          import android.Manifest; import android.app.*; import android.os.*; import android.content.*; import android.content.pm.PackageManager; import android.graphics.*; import android.graphics.drawable.GradientDrawable; import android.hardware.camera2.*; import android.net.Uri; import android.provider.Settings; import android.telephony.TelephonyManager; import android.view.*; import android.widget.*;
+          public final class IronToolkit extends Activity {
+            CameraManager cm; String id; boolean on,blink; Handler h=new Handler(); Switch call; TextView state,val; SeekBar bar;
+            Runnable pulse=()->{if(blink){torch(!on);h.postDelayed(pulse,420);}};
+            BroadcastReceiver rx=new BroadcastReceiver(){public void onReceive(Context c,Intent i){String s=i.getStringExtra(TelephonyManager.EXTRA_STATE);if(TelephonyManager.EXTRA_STATE_RINGING.equals(s)&&call.isChecked()){blink=true;h.post(pulse);}if(TelephonyManager.EXTRA_STATE_IDLE.equals(s)){blink=false;h.removeCallbacks(pulse);torch(false);}}};
+            int d(int n){return Math.round(n*getResources().getDisplayMetrics().density);} GradientDrawable g(int c,int r){GradientDrawable x=new GradientDrawable();x.setColor(c);x.setCornerRadius(d(r));return x;}
+            TextView t(String s,float z,int c){TextView x=new TextView(this);x.setText(s);x.setTextSize(z);x.setTextColor(c);return x;}
+            LinearLayout card(){LinearLayout x=new LinearLayout(this);x.setOrientation(LinearLayout.VERTICAL);x.setPadding(d(16),d(14),d(16),d(14));x.setBackground(g(Color.rgb( thirty(),31,36),22));return x;}
+            int thirty(){return 30;} LinearLayout.LayoutParams m(int b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,0,0,d(b));return p;}
+            public void onCreate(Bundle b){super.onCreate(b);getWindow().setStatusBarColor(Color.rgb(15,16,20));getWindow().setNavigationBarColor(Color.rgb(15,16,20));cm=(CameraManager)getSystemService(CAMERA_SERVICE);try{id=cm.getCameraIdList()[0];}catch(Exception e){};ui();try{registerReceiver(rx,new IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED),Context.RECEIVER_NOT_EXPORTED);}catch(Exception e){}}
+            void ui(){int ink=Color.rgb(241,242,246),mut=Color.rgb(166,169,180);LinearLayout r=new LinearLayout(this);r.setOrientation(LinearLayout.VERTICAL);r.setPadding(d(20),d(28),d(20),d(20));r.setBackgroundColor(Color.rgb(15,16,20));TextView head=t("IronFist Toolkit",29,ink);head.setTypeface(Typeface.DEFAULT_BOLD);r.addView(head,new LinearLayout.LayoutParams(-1,d(45)));r.addView(t("HyperOS-style tools for ArrowOS",14,mut),new LinearLayout.LayoutParams(-1,d(28)));
+              LinearLayout a=card();LinearLayout ar=new LinearLayout(this);ar.setGravity(Gravity.CENTER_VERTICAL);LinearLayout at=new LinearLayout(this);at.setOrientation(LinearLayout.VERTICAL);at.addView(t("Flashlight",17,ink));state=t("Off",13,mut);at.addView(state);ar.addView(at,new LinearLayout.LayoutParams(0,-2,1));Button bt=new Button(this);bt.setText("ON / OFF");bt.setTextColor(ink);bt.setBackground(g(Color.rgb(49,50,57),18));bt.setOnClickListener(v->{if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.CAMERA},10);else torch(!on);});ar.addView(bt,new LinearLayout.LayoutParams(d(112),d(48)));a.addView(ar);r.addView(a,m(12));
+              LinearLayout c=card();LinearLayout cr=new LinearLayout(this);cr.setGravity(Gravity.CENTER_VERTICAL);LinearLayout ct=new LinearLayout(this);ct.setOrientation(LinearLayout.VERTICAL);ct.addView(t("Flash on incoming call",17,ink));ct.addView(t("Blink rear LED while ringing",13,mut));cr.addView(ct,new LinearLayout.LayoutParams(0,-2,1));call=new Switch(this);call.setChecked(getPreferences(0).getBoolean("call",false));call.setOnCheckedChangeListener((v,z)->{getPreferences(0).edit().putBoolean("call",z).apply();if(z&&checkSelfPermission(Manifest.permission.READ_PHONE_STATE)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.READ_PHONE_STATE},11);if(!z){blink=false;h.removeCallbacks(pulse);torch(false);}});cr.addView(call);c.addView(cr);r.addView(c,m(12));
+              LinearLayout q=card();q.addView(t("Screen brightness",17,ink));LinearLayout vr=new LinearLayout(this);vr.setGravity(Gravity.CENTER_VERTICAL);vr.addView(t("Adjust display level",13,mut),new LinearLayout.LayoutParams(0,-2,1));val=t("50%",13,mut);vr.addView(val);q.addView(vr,new LinearLayout.LayoutParams(-1,d(28)));bar=new SeekBar(this);bar.setMax(100);bar.setProgress(Math.round(Settings.System.getInt(getContentResolver(),Settings.System.SCREEN_BRIGHTNESS,128)*100f/255f));bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int n,boolean f){bright(n);}});q.addView(bar,new LinearLayout.LayoutParams(-1,d(52)));Button grant=new Button(this);grant.setText("Allow brightness control");grant.setTextColor(ink);grant.setBackground(g(Color.rgb(49,50,57),18));grant.setOnClickListener(v->{try{startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:"+getPackageName())));}catch(Exception e){}});q.addView(grant,new LinearLayout.LayoutParams(-1,d(48)));r.addView(q);r.addView(t("Call-light uses the camera LED and may use extra battery.",12,mut));setContentView(r);}
+            void torch(boolean z){if(id==null)return;try{cm.setTorchMode(id,z);on=z;if(state!=null)state.setText(z?"On":"Off");}catch(Exception e){}} void bright(int n){float x=Math.max(.02f,n/100f);WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=x;getWindow().setAttributes(p);if(val!=null)val.setText(n+"%");if(Settings.System.canWrite(this))Settings.System.putInt(getContentResolver(),Settings.System.SCREEN_BRIGHTNESS,Math.round(x*255));}
+            protected void onDestroy(){blink=false;h.removeCallbacks(pulse);torch(false);try{unregisterReceiver(rx);}catch(Exception e){}super.onDestroy();}
+          }
+          JAVA
+          SDK=/usr/local/lib/android/sdk; P=$SDK/platforms/android-33/android.jar; B=$SDK/build-tools/34.0.0
+          mkdir -p android/toolkit/build/res/values
+          cat > android/toolkit/build/AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ironfist.toolkit"><uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/><uses-permission android:name="android.permission.CAMERA"/><uses-permission android:name="android.permission.READ_PHONE_STATE"/><uses-permission android:name="android.permission.WRITE_SETTINGS"/><application android:theme="@style/AppTheme" android:label="IronFist Toolkit" android:allowBackup="false"><activity android:name=".IronToolkit" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>
+          XML
+          echo '<resources><style name="AppTheme" parent="android:style/Theme.Material.NoActionBar"><item name="android:colorAccent">#d6d8e0</item><item name="android:fontFamily">sans</item></style></resources>' > android/toolkit/build/res/values/styles.xml
+          $B/aapt2 compile --dir android/toolkit/build/res -o android/toolkit/build/res.zip
+          $B/aapt2 link --auto-add-overlay -I $P --manifest android/toolkit/build/AndroidManifest.xml -R android/toolkit/build/res.zip -o android/toolkit/build/u.apk
+          javac -source 8 -target 8 -cp $P -d android/toolkit/build/classes android/toolkit/IronToolkit.java
+          jar cf android/toolkit/build/c.jar -C android/toolkit/build/classes .; $B/d8 --release --min-api 33 --lib $P --output android/toolkit/build/dex android/toolkit/build/c.jar
+          zip -q -j android/toolkit/build/u.apk android/toolkit/build/dex/classes.dex; $B/zipalign -f 4 android/toolkit/build/u.apk android/toolkit/build/a.apk
+          keytool -genkeypair -noprompt -keystore android/toolkit/build/k.jks -storepass android -keypass android -alias ironfist -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=IronFist Toolkit"
+          $B/apksigner sign --ks android/toolkit/build/k.jks --ks-pass pass:android --key-pass pass:android --out android/toolkit/build/IronFist-Toolkit-v1.0-alpha1.apk android/toolkit/build/a.apk
+          $B/apksigner verify --verbose android/toolkit/build/IronFist-Toolkit-v1.0-alpha1.apk
+          cp android/toolkit/build/IronFist-Toolkit-v1.0-alpha1.apk android/toolkit/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IronFist-Toolkit-v1.0-alpha1
+          path: android/toolkit/IronFist-Toolkit-v1.0-alpha1.apk
