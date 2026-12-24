@@ -1,4 +1,4 @@
-name: IronFist B24 Source Export
+name: Iron Kernel B24 Source Export
 
 on:
   workflow_dispatch:
