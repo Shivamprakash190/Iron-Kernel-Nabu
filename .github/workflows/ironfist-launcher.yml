@@ -117,7 +117,7 @@ jobs:
           <resources><style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:colorAccent">#c5d8ff</item><item name="android:windowLightStatusBar">false</item><item name="android:windowActionModeOverlay">true</item></style></resources>
           XML
           "$BT/aapt2" compile --dir android/launcher/build/res -o android/launcher/build/res.zip
-          "$BT/aapt2" link -I "$PLATFORM" --manifest android/launcher/build/AndroidManifest.xml -R android/launcher/build/res.zip -o android/launcher/build/unaligned.apk
+          "$BT/aapt2" link --auto-add-overlay -I "$PLATFORM" --manifest android/launcher/build/AndroidManifest.xml -R android/launcher/build/res.zip -o android/launcher/build/unaligned.apk
           javac -source 8 -target 8 -cp "$PLATFORM" -d android/launcher/build/classes android/launcher/IronLauncher.java
           jar cf android/launcher/build/classes.jar -C android/launcher/build/classes .
           "$BT/d8" --release --min-api 33 --lib "$PLATFORM" --output android/launcher/build/dex android/launcher/build/classes.jar
