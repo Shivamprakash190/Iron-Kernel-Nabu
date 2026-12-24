@@ -1,0 +1,107 @@
+name: IronFist B24 Source Export
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout B24
+        uses: actions/checkout@v4
+        with:
+          ref: e0efb61d7c3fb73d8aea824020a8af592889aa8f
+          persist-credentials: false
+
+      - name: Install YAML parser
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-yaml
+
+      - name: Rebuild original B24
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import yaml
+          import subprocess
+
+          with open(".github/workflows/baseline.yml") as f:
+              workflow = yaml.safe_load(f)
+
+          job = workflow["jobs"]["build"]
+          env = os.environ.copy()
+          env.update({k: str(v) for k, v in job["env"].items()})
+
+          completed = False
+
+          for step in job["steps"]:
+              if "run" not in step:
+                  continue
+
+              name = step.get("name", "Build step")
+              print("Running:", name, flush=True)
+
+              subprocess.run(
+                  ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+                  env=env,
+                  check=True
+              )
+
+              if name == "Configure and compile":
+                  completed = True
+                  break
+
+          assert completed, "Build step not completed"
+          PY
+
+      - name: Export corresponding source
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          mkdir -p source-metadata
+
+          cp .github/workflows/baseline.yml source-metadata/
+          cp arrow_kernel_config.txt source-metadata/
+          cp kernel/out/.config source-metadata/final.config
+
+          cp source-commit.txt bakasu-commit.txt compiler.txt \
+            kernel-release.txt sha256.txt *.patch \
+            config-diff.txt source-metadata/
+
+          git rev-parse HEAD > source-metadata/recipe-commit.txt
+
+          test -s kernel/COPYING
+          test -s kernel/KernelSU/LICENSE
+          test -L kernel/drivers/kernelsu
+
+          tar \
+            --exclude=kernel/.git \
+            --exclude=kernel/KernelSU/.git \
+            --exclude=kernel/out \
+            -czf IronFist-B24-Corresponding-Source.tar.gz \
+            kernel source-metadata
+
+          tar -tzf IronFist-B24-Corresponding-Source.tar.gz \
+            > source-archive-contents.txt
+
+          sha256sum IronFist-B24-Corresponding-Source.tar.gz \
+            > source-archive-sha256.txt
+
+      - name: Upload kernel source
+        uses: actions/upload-artifact@v4
+        with:
+          name: IronFist-B24-Corresponding-Source
+          path: |
+            IronFist-B24-Corresponding-Source.tar.gz
+            source-archive-contents.txt
+            source-archive-sha256.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
