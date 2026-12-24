@@ -1,18 +1,18 @@
-# IronFist Kernel — Xiaomi Pad 5 (nabu)
+# Iron Kernel - Xiaomi Pad 5 (nabu)
 
-**Developer-tested B24 beta • ArrowOS Android 13 • Linux 4.14.180**
+**Developer-tested B24 beta - ArrowOS Android 13 - Linux 4.14.180**
 
-IronFist is an experimental downstream kernel project focused on responsiveness and maintaining Smart Pen support. This is not an official Xiaomi or ArrowOS release.
+Iron Kernel is an experimental downstream kernel project focused on responsiveness and maintaining Smart Pen support. This is not an official Xiaomi or ArrowOS release.
 
-> **Not a public flashable release.** B24 boots on the developer's own ArrowOS installation using its matching ramdisk. SELinux permissive is enabled for diagnosis and weakens security. Keep original boot backups and do not flash GitHub build artifacts as boot images.
+> **Not a public flashable release.** B24 boots on the developer’s own ArrowOS installation using its matching ramdisk. SELinux permissive is enabled for diagnosis and weakens security. Keep original boot backups and do not flash GitHub build artifacts as boot images.
 
 ## B24 Reforged
 
 | Item | Details |
 | --- | --- |
 | Device | Xiaomi Pad 5 (nabu), Snapdragon 860 |
-| Kernel | 4.14.180-IronFist-Reforged |
-| ROM tested | ArrowOS Android 13, developer's installation only |
+| Kernel | 4.14.180-IronFist-Reforged (B24 internal release string; Iron Kernel naming starts with the next rebuild) |
+| ROM tested | ArrowOS Android 13, developer’s installation only |
 | Toolchain | Clang/LLVM 14 |
 | Root | Pinned BakaSU, manual hooks; preinit disabled |
 | ZRAM | LZ4 default; 2 GiB observed on developer ROM |
@@ -35,7 +35,7 @@ The current repository is a build-recipe repository, not a full patched kernel s
 - [ArrowOS kernel source](https://github.com/ArrowOS-Devices/android_kernel_xiaomi_nabu/tree/1f9fa708d7f57bf5c4b62329c3129b47ac538af6)
 - [BakaSU source](https://github.com/Baka-SU/BakaSU/tree/4ccbfff022d30158990098e915066f10dc273534)
 
-The optional manual **IronFist B24 Source Export** workflow reconstructs the pinned B24 source, builds the kernel again, and archives the complete patched source, original notices, build recipe and final configuration. See [release preparation](docs/RELEASE-CHECKLIST.md). The newly added export workflow must be run and validated before publishing its archive. Existing CI artifacts are **not flashable** and have limited retention.
+The **Iron Kernel B24 Source Export** workflow reconstructs the pinned B24 source, builds the kernel again, and archives the complete patched source, original notices, build recipe and final configuration. The export was verified successfully in [run #1](https://github.com/Shivamprakash190/IronFist-Kernel-Nabu/actions/runs/51529306213). Its `IronFist-B24-Corresponding-Source` artifact is 182 MB, with GitHub digest `sha256:d4309dff384cb446dfb4066de5e72ec37e2716ab5be8a5ede4921d8c6bfd62ea`; the embedded tarball checksum matches its recorded SHA-256. See [release preparation](docs/RELEASE-CHECKLIST.md). The source-only release is available under the `vB24-beta` tag. Existing CI artifacts are **not flashable** and have limited retention.
 
 ## About me
 
