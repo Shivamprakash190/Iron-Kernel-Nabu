@@ -18,8 +18,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install Android SDK
-        run: sdkmanager 'platforms;android-33' 'build-tools;34.0.0'
+      - name: Inspect preinstalled Android SDK
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          test -d "$SDK/platforms"
+          test -d "$SDK/build-tools"
+          ls "$SDK/platforms" "$SDK/build-tools"
       - name: Build and verify signed APK
         run: |
           mkdir -p android/control-panel
@@ -302,13 +306,15 @@ jobs:
           #!/usr/bin/env bash
           set -euo pipefail
           cd "$(dirname "$0")"
-          : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-}}"
-          : "${ANDROID_HOME:?Android SDK required}"
-          PLATFORM="$ANDROID_HOME/platforms/android-33/android.jar"
-          BT="$ANDROID_HOME/build-tools/34.0.0"
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          PLATFORM="$SDK/platforms/android-33/android.jar"
+          if [[ ! -f "$PLATFORM" ]]; then PLATFORM=$(find "$SDK/platforms" -maxdepth 2 -name android.jar | sort -V | tail -1); fi
+          BT="$SDK/build-tools/34.0.0"
+          if [[ ! -x "$BT/d8" ]]; then BT=$(find "$SDK/build-tools" -maxdepth 2 -name aapt2 | sort -V | tail -1 | xargs dirname); fi
           [[ -f "$PLATFORM" && -x "$BT/d8" && -x "$BT/aapt2" ]] || {
-            echo 'Install platforms;android-33 and build-tools;34.0.0 first'; exit 1;
+            echo 'Android SDK platform and build tools required'; exit 1;
           }
+          echo "Platform: $PLATFORM; build tools: $BT"
           ROOT="$PWD/build"
           rm -rf "$ROOT"
           mkdir -p "$ROOT"/{stubsrc/de/robv/android/xposed/callbacks,stubclasses,classes,dex,assets}
