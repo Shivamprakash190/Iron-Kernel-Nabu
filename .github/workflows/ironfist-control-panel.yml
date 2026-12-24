@@ -53,6 +53,7 @@ jobs:
           import android.view.Gravity;
           import android.view.View;
           import android.view.ViewGroup;
+          import android.view.ViewParent;
           import android.widget.LinearLayout;
           import android.widget.SeekBar;
           import android.widget.TextView;
@@ -119,11 +120,11 @@ jobs:
               }
           
               private static int panelColor(Context c) {
-                  return dark(c) ? 0xff11151d : 0xffeef1f7;
+                  return dark(c) ? 0xb82b3b52 : 0xb8d9e6f5;
               }
           
               private static int cardColor(Context c) {
-                  return dark(c) ? 0xff1e2531 : 0xffe2e7f1;
+                  return dark(c) ? 0xd92d394b : 0xd9e7f2ff;
               }
           
               private static int rimColor(Context c) {
@@ -159,7 +160,7 @@ jobs:
               private static void roundTileDrawable(Drawable drawable, Context c) {
                   if (drawable == null) return;
                   if (drawable instanceof GradientDrawable) {
-                      ((GradientDrawable) drawable).setCornerRadius(dp(c, 20));
+                      ((GradientDrawable) drawable).setCornerRadius(dp(c, 18));
                   } else if (drawable instanceof LayerDrawable) {
                       LayerDrawable l = (LayerDrawable) drawable;
                       for (int i = 0; i < l.getNumberOfLayers(); i++) {
@@ -360,6 +361,7 @@ jobs:
                       }
                       try {
                           stylePanel(panel);
+                          styleReferenceShade(panel);
                           Context context = panel.getContext();
                           if (!(brightness.getBackground() instanceof BrightnessSurface)) {
                               int a = brightness.getPaddingStart(), b = brightness.getPaddingTop();
@@ -389,6 +391,33 @@ jobs:
                   }
               }
           
+              private static void styleReferenceShade(LinearLayout panel) {
+                  try {
+                      Context c = panel.getContext();
+                      if (c.getResources().getConfiguration().orientation != Configuration.ORIENTATION_LANDSCAPE) return;
+                      int screen = c.getResources().getDisplayMetrics().widthPixels;
+                      ViewGroup.LayoutParams lp = panel.getLayoutParams();
+                      if (lp != null && screen > 0) {
+                          lp.width = Math.round(screen * 0.46f);
+                          panel.setLayoutParams(lp);
+                      }
+                      panel.setGravity(Gravity.TOP | Gravity.START);
+                      panel.setClipToOutline(true);
+                      panel.setElevation(dp(c, 8));
+                      ViewParent parent = panel.getParent();
+                      for (int i = 0; i < 3 && parent instanceof View; i++) {
+                          View v = (View) parent;
+                          String name = v.getClass().getName();
+                          if (name.contains("NotificationPanelView") || name.contains("NotificationShadeWindowView")) {
+                              v.setBackground(shape(c, dark(c) ? 0x8f1d2a40 : 0x8fc7dced, 32, false));
+                              v.setElevation(dp(c, 2));
+                              break;
+                          }
+                          parent = v.getParent();
+                      }
+                  } catch (Throwable t) { logOnce(t); }
+              }
+
               private static int dp(Context c, int n) {
                   return Math.round(n * c.getResources().getDisplayMetrics().density);
               }
@@ -593,7 +622,7 @@ jobs:
           cat > "$ROOT/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="com.ironfist.controlpanel"
-              android:versionCode="2" android:versionName="1.1-alpha2">
+              android:versionCode="2" android:versionName="1.2-alpha3">
               <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/>
               <application android:label="IronFist Control Panel" android:allowBackup="false"
                   android:hasCode="true">
@@ -616,7 +645,7 @@ jobs:
           "$BT/zipalign" -f 4 "$ROOT/unaligned.apk" "$ROOT/aligned.apk"
           keytool -genkeypair -noprompt -keystore "$ROOT/debug.jks" -storepass android -keypass android \
             -alias ironfist-debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=IronFist Local Test"
-          DEST="$ROOT/IronFist-Control-Panel-v1.1-alpha2.apk"
+          DEST="$ROOT/IronFist-Control-Panel-v1.2-alpha3.apk"
           "$BT/apksigner" sign --ks "$ROOT/debug.jks" --ks-pass pass:android --key-pass pass:android --out "$DEST" "$ROOT/aligned.apk"
           "$BT/apksigner" verify --verbose "$DEST"
           "$BT/zipalign" -c 4 "$DEST"
@@ -668,11 +697,12 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: IronFist-Control-Panel-v1.1-alpha2
+          name: IronFist-Control-Panel-v1.2-alpha3
           path: |
-            android/control-panel/build/IronFist-Control-Panel-v1.1-alpha2.apk
+            android/control-panel/build/IronFist-Control-Panel-v1.2-alpha3.apk
             android/control-panel/build/SHA256SUMS.txt
             android/control-panel/PanelHook.java
             android/control-panel/build.sh
             android/control-panel/README.md
           if-no-files-found: error
+
