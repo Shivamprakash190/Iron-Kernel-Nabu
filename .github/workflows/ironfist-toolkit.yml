@@ -31,7 +31,7 @@ jobs:
           import android.Manifest; import android.app.*; import android.os.*; import android.content.*; import android.content.pm.PackageManager; import android.graphics.*; import android.graphics.drawable.GradientDrawable; import android.hardware.camera2.*; import android.net.Uri; import android.provider.Settings; import android.telephony.TelephonyManager; import android.view.*; import android.widget.*;
           public final class IronToolkit extends Activity {
             CameraManager cm; String id; boolean on,blink; Handler h=new Handler(); Switch call; TextView state,val; SeekBar bar;
-            Runnable pulse=()->{if(blink){torch(!on);h.postDelayed(pulse,420);}};
+            Runnable pulse=new Runnable(){public void run(){if(blink){torch(!on);h.postDelayed(this,420);}}};
             BroadcastReceiver rx=new BroadcastReceiver(){public void onReceive(Context c,Intent i){String s=i.getStringExtra(TelephonyManager.EXTRA_STATE);if(TelephonyManager.EXTRA_STATE_RINGING.equals(s)&&call.isChecked()){blink=true;h.post(pulse);}if(TelephonyManager.EXTRA_STATE_IDLE.equals(s)){blink=false;h.removeCallbacks(pulse);torch(false);}}};
             int d(int n){return Math.round(n*getResources().getDisplayMetrics().density);} GradientDrawable g(int c,int r){GradientDrawable x=new GradientDrawable();x.setColor(c);x.setCornerRadius(d(r));return x;}
             TextView t(String s,float z,int c){TextView x=new TextView(this);x.setText(s);x.setTextSize(z);x.setTextColor(c);return x;}
