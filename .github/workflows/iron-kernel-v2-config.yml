@@ -1,0 +1,77 @@
+name: Iron Kernel v2 Config Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-v2-config:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Iron Kernel
+        uses: actions/checkout@v4
+
+      - name: Install config tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev libncurses-dev
+
+      - name: Download pinned ArrowOS source
+        run: |
+          set -euxo pipefail
+          git init kernel
+          git -C kernel remote add origin https://github.com/ArrowOS-Devices/android_kernel_xiaomi_nabu.git
+          git -C kernel fetch --depth=1 origin 1f9fa708d7f57bf5c4b62329c3129b47ac538af6
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = 1f9fa708d7f57bf5c4b62329c3129b47ac538af6
+
+      - name: Apply and validate Iron Kernel v2 fragment
+        run: |
+          set -euxo pipefail
+          cp arrow_kernel_config.txt kernel/.config
+          python3 - <<'PY'
+          from pathlib import Path
+          config = Path('kernel/.config')
+          lines = config.read_text().splitlines()
+          values = {}
+          for line in Path('configs/iron-kernel-v2.config').read_text().splitlines():
+              if not line or line.startswith('#') or '=' not in line:
+                  continue
+              key, value = line.split('=', 1)
+              values[key] = value
+          out = []
+          seen = set()
+          for line in lines:
+              key = line.split('=', 1)[0] if '=' in line else None
+              if key in values:
+                  out.append(f'{key}={values[key]}')
+                  seen.add(key)
+              else:
+                  out.append(line)
+          for key, value in values.items():
+              if key not in seen:
+                  out.append(f'{key}={value}')
+          config.write_text('\n'.join(out) + '\n')
+          PY
+          make -C kernel ARCH=arm64 olddefconfig
+          grep -qx 'CONFIG_HZ_300=y' kernel/.config
+          grep -qx 'CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y' kernel/.config
+          grep -qx 'CONFIG_ZRAM=y' kernel/.config
+          grep -qx 'CONFIG_CRYPTO_LZ4=y' kernel/.config
+          grep -qx 'CONFIG_SCHED_WALT=y' kernel/.config
+          grep -qx 'CONFIG_PREEMPT=y' kernel/.config
+          ! grep -qx 'CONFIG_HZ_100=y' kernel/.config
+          ! grep -qx 'CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y' kernel/.config
+          diff -u arrow_kernel_config.txt kernel/.config > iron-kernel-v2-config.diff || true
+
+      - name: Upload v2 config evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-Kernel-v2-config-validation
+          path: |
+            configs/iron-kernel-v2.config
+            iron-kernel-v2-config.diff
+          retention-days: 14
