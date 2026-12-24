@@ -14,8 +14,14 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - name: Install Android SDK
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-33" "build-tools;34.0.0"
+          export ANDROID_SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
+          curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline.zip
+          rm -rf /tmp/cmdline-tools
+          unzip -q /tmp/cmdline.zip -d /tmp
+          mv /tmp/cmdline-tools "$ANDROID_SDK_ROOT/cmdline-tools/latest"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-33" "build-tools;34.0.0"
       - name: Build Toolkit APK
         run: |
           set -e
@@ -40,7 +46,7 @@ jobs:
             protected void onDestroy(){blink=false;h.removeCallbacks(pulse);torch(false);try{unregisterReceiver(rx);}catch(Exception e){}super.onDestroy();}
           }
           JAVA
-          SDK=/usr/local/lib/android/sdk; P=$SDK/platforms/android-33/android.jar; B=$SDK/build-tools/34.0.0
+          SDK=$HOME/android-sdk; P=$SDK/platforms/android-33/android.jar; B=$SDK/build-tools/34.0.0
           mkdir -p android/toolkit/build/res/values
           cat > android/toolkit/build/AndroidManifest.xml <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ironfist.toolkit"><uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/><uses-permission android:name="android.permission.CAMERA"/><uses-permission android:name="android.permission.READ_PHONE_STATE"/><uses-permission android:name="android.permission.WRITE_SETTINGS"/><application android:theme="@style/AppTheme" android:label="IronFist Toolkit" android:allowBackup="false"><activity android:name=".IronToolkit" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>
