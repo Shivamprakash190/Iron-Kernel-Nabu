@@ -401,7 +401,7 @@ jobs:
                           View v = (View) parent;
                           String name = v.getClass().getName();
                           if (name.contains("NotificationPanelView") || name.contains("NotificationShadeWindowView")) {
-                              inactive = dark(c) ? 0xff45454a : 0xffc4c4c8;
+                              
                               v.setElevation(dp(c, 2));
                               break;
                           }
