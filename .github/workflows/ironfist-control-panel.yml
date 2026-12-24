@@ -112,7 +112,7 @@ jobs:
               }
           
               private static int panelColor(Context c) {
-                  return dark(c) ? 0xb81b1b1f : 0xb8eeeeef;
+                  return Color.TRANSPARENT;
               }
           
               private static int cardColor(Context c) {
@@ -131,7 +131,7 @@ jobs:
                   GradientDrawable d = new GradientDrawable();
                   d.setColor(color);
                   d.setCornerRadius(dp(c, radius));
-                  if (stroke) d.setStroke(Math.max(1, dp(c, 1)), rimColor(c));
+                  if (stroke) d.setStroke(0, Color.TRANSPARENT);
                   return d;
               }
           
@@ -210,7 +210,7 @@ jobs:
                                   int normal = field(v, "mNormalColor").getInt(v);
                                   int tint = field(v, "mBgTint").getInt(v);
                                   // Only replace default dark cards; preserve media, app tint and overrides.
-                                  if (tint == 0 && original == normal) p.setResult(0xff202633);
+                                  if (tint == 0 && original == normal) p.setResult(0xff303034);
                               } catch (Throwable t) { logOnce(t); }
                           }
                       });
@@ -221,8 +221,8 @@ jobs:
                   PanelSurface(Context c) { refresh(c); }
                   void refresh(Context c) {
                       setColor(panelColor(c));
-                      setCornerRadius(dp(c, 30));
-                      setStroke(Math.max(1, dp(c, 1)), rimColor(c));
+                      setCornerRadius(0);
+                      setStroke(0, Color.TRANSPARENT);
                   }
               }
           
@@ -239,7 +239,7 @@ jobs:
                   private final int height, inactive, active;
                   PillTrack(Context c) {
                       height = dp(c, 36);
-                      inactive = dark(c) ? 0xff354154 : 0xffc9d3e4;
+                      inactive = dark(c) ? 0xff45454a : 0xffc4c4c8;
                       active = accent(c);
                   }
                   @Override public int getIntrinsicHeight() { return height; }
@@ -401,7 +401,7 @@ jobs:
                           View v = (View) parent;
                           String name = v.getClass().getName();
                           if (name.contains("NotificationPanelView") || name.contains("NotificationShadeWindowView")) {
-                              v.setBackground(shape(c, dark(c) ? 0x8f1d2a40 : 0x8fc7dced, 32, false));
+                              inactive = dark(c) ? 0xff45454a : 0xffc4c4c8;
                               v.setElevation(dp(c, 2));
                               break;
                           }
@@ -616,7 +616,7 @@ jobs:
           cat > "$ROOT/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="com.ironfist.controlpanel"
-              android:versionCode="3" android:versionName="1.2-alpha4">
+              android:versionCode="4" android:versionName="1.2-alpha5">
               <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/>
               <application android:label="IronFist Control Panel" android:allowBackup="false"
                   android:hasCode="true">
@@ -639,7 +639,7 @@ jobs:
           "$BT/zipalign" -f 4 "$ROOT/unaligned.apk" "$ROOT/aligned.apk"
           keytool -genkeypair -noprompt -keystore "$ROOT/debug.jks" -storepass android -keypass android \
             -alias ironfist-debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=IronFist Local Test"
-          DEST="$ROOT/IronFist-Control-Panel-v1.2-alpha4.apk"
+          DEST="$ROOT/IronFist-Control-Panel-v1.2-alpha5.apk"
           "$BT/apksigner" sign --ks "$ROOT/debug.jks" --ks-pass pass:android --key-pass pass:android --out "$DEST" "$ROOT/aligned.apk"
           "$BT/apksigner" verify --verbose "$DEST"
           "$BT/zipalign" -c 4 "$DEST"
@@ -691,9 +691,9 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: IronFist-Control-Panel-v1.2-alpha4
+          name: IronFist-Control-Panel-v1.2-alpha5
           path: |
-            android/control-panel/build/IronFist-Control-Panel-v1.2-alpha4.apk
+            android/control-panel/build/IronFist-Control-Panel-v1.2-alpha5.apk
             android/control-panel/build/SHA256SUMS.txt
             android/control-panel/PanelHook.java
             android/control-panel/build.sh
