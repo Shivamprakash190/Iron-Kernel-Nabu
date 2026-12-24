@@ -108,31 +108,23 @@ jobs:
               }
           
               private static int accent(Context c) {
-                  TypedValue v = new TypedValue();
-                  if (c.getTheme().resolveAttribute(android.R.attr.colorAccent, v, true)) {
-                      try {
-                          if (v.resourceId != 0) return c.getColor(v.resourceId);
-                          if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT
-                                  && v.type <= TypedValue.TYPE_LAST_COLOR_INT) return v.data;
-                      } catch (Throwable ignored) { }
-                  }
-                  return dark(c) ? 0xffc9d5ff : 0xff4f6090;
+                  return dark(c) ? 0xffd4d4d8 : 0xff55555a;
               }
           
               private static int panelColor(Context c) {
-                  return dark(c) ? 0xb82b3b52 : 0xb8d9e6f5;
+                  return dark(c) ? 0xb81b1b1f : 0xb8eeeeef;
               }
           
               private static int cardColor(Context c) {
-                  return dark(c) ? 0xd92d394b : 0xd9e7f2ff;
+                  return dark(c) ? 0xd92b2b30 : 0xd9e2e2e4;
               }
           
               private static int rimColor(Context c) {
-                  return dark(c) ? 0xff303b4c : 0xffcbd3e1;
+                  return dark(c) ? 0xff45454a : 0xffc4c4c8;
               }
           
               private static int textColor(Context c) {
-                  return dark(c) ? 0xffedf2ff : 0xff182238;
+                  return dark(c) ? 0xffeeeeef : 0xff202024;
               }
           
               private static GradientDrawable shape(Context c, int color, int radius, boolean stroke) {
@@ -178,11 +170,11 @@ jobs:
                           @Override protected void afterHookedMethod(MethodHookParam p) {
                               try {
                                   if (p.hasThrowable() || p.args.length != 2 || !(p.thisObject instanceof View)
-                                          || !Integer.valueOf(1).equals(p.args[0])
+                                          || (!Integer.valueOf(1).equals(p.args[0]) && !Integer.valueOf(2).equals(p.args[0]))
                                           || Boolean.TRUE.equals(p.args[1])) return;
                                   Context c = ((View) p.thisObject).getContext();
                                   // Android's native unavailable/active colors and policy states remain intact.
-                                  if (dark(c)) p.setResult(0xff232b38);
+                                  if (dark(c)) p.setResult(Integer.valueOf(Integer.valueOf(2).equals(p.args[0]) ? 0xffd4d4d8 : 0xff303034));
                               } catch (Throwable t) { logOnce(t); }
                           }
                       });
@@ -443,7 +435,7 @@ jobs:
                       setTag(ROW_TAG);
                       setOrientation(HORIZONTAL);
                       setGravity(Gravity.CENTER_VERTICAL);
-                      setPaddingRelative(dp(c, 14), 0, dp(c, 14), 0);
+                      setPaddingRelative(0, 0, 0, 0);
                       audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
           
                       title = new TextView(c);
@@ -452,6 +444,7 @@ jobs:
                       title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                       title.setSingleLine(true);
                       addView(title, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+                      title.setVisibility(View.GONE);
           
                       slider = new SeekBar(c);
                       slider.setContentDescription("Media volume");
@@ -465,8 +458,8 @@ jobs:
                       slider.setThumb(transparentThumb);
                       slider.setThumbOffset(0);
                       LayoutParams seekParams = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
-                      seekParams.setMarginStart(dp(c, 8));
-                      seekParams.setMarginEnd(dp(c, 8));
+                      seekParams.setMarginStart(0);
+                      seekParams.setMarginEnd(0);
                       addView(slider, seekParams);
           
                       percent = new TextView(c);
@@ -475,6 +468,7 @@ jobs:
                       percent.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                       percent.setMinWidth(dp(c, 40));
                       addView(percent, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+                      percent.setVisibility(View.GONE);
           
                       refreshTheme();
                       slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -622,7 +616,7 @@ jobs:
           cat > "$ROOT/AndroidManifest.xml" <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="com.ironfist.controlpanel"
-              android:versionCode="2" android:versionName="1.2-alpha3">
+              android:versionCode="3" android:versionName="1.2-alpha4">
               <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/>
               <application android:label="IronFist Control Panel" android:allowBackup="false"
                   android:hasCode="true">
@@ -645,7 +639,7 @@ jobs:
           "$BT/zipalign" -f 4 "$ROOT/unaligned.apk" "$ROOT/aligned.apk"
           keytool -genkeypair -noprompt -keystore "$ROOT/debug.jks" -storepass android -keypass android \
             -alias ironfist-debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=IronFist Local Test"
-          DEST="$ROOT/IronFist-Control-Panel-v1.2-alpha3.apk"
+          DEST="$ROOT/IronFist-Control-Panel-v1.2-alpha4.apk"
           "$BT/apksigner" sign --ks "$ROOT/debug.jks" --ks-pass pass:android --key-pass pass:android --out "$DEST" "$ROOT/aligned.apk"
           "$BT/apksigner" verify --verbose "$DEST"
           "$BT/zipalign" -c 4 "$DEST"
@@ -697,9 +691,9 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: IronFist-Control-Panel-v1.2-alpha3
+          name: IronFist-Control-Panel-v1.2-alpha4
           path: |
-            android/control-panel/build/IronFist-Control-Panel-v1.2-alpha3.apk
+            android/control-panel/build/IronFist-Control-Panel-v1.2-alpha4.apk
             android/control-panel/build/SHA256SUMS.txt
             android/control-panel/PanelHook.java
             android/control-panel/build.sh
