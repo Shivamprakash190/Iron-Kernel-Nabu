@@ -185,6 +185,43 @@ jobs:
           PY
           git -C kernel diff --check
           git -C kernel diff > b19-source.patch
+      - name: IronFist Touch Engine V1
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYTOUCH'
+          from pathlib import Path
+          p = Path('kernel/drivers/input/touchscreen/nt36523/nt36xxx.c')
+          s = p.read_text()
+          def replace(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new, 1)
+          for mode in ('GET_DEF_VALUE', 'SET_CUR_VALUE'):
+              key = f'touch_mode[Touch_Game_Mode][{mode}]'
+              replace(key + ' = 0;', key + ' = 1;')
+          replace('nvt_mode >= Touch_Mode_NUM && nvt_mode < 0',
+                  'nvt_mode >= Touch_Mode_NUM || nvt_mode < 0')
+          replace('static void update_touchfeature_value_work(struct work_struct *work) {\n\tuint8_t ret = 0;',
+                  'static void update_touchfeature_value_work(struct work_struct *work) {\n\tint ret = 0;')
+          replace('static void nvt_game_mode_recovery(void)\n{',
+                  'static void nvt_game_mode_recovery(void)\n{\n'
+                  '\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_CUR_VALUE] = 0;\n'
+                  '\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][SET_CUR_VALUE] = 1;')
+          replace('bTouchIsAwake = 1;\n\tNVT_LOG("end\\n");',
+                  'bTouchIsAwake = 1;\n'
+                  '#ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE\n'
+                  '\tnvt_set_cur_value(Touch_Game_Mode, 1);\n'
+                  '#endif\n\tNVT_LOG("end\\n");')
+          p.write_text(s)
+          p = Path('kernel/kernel/power/power.h')
+          s = p.read_text()
+          assert s.count('.mode = 0666,') == 1
+          p.write_text(s.replace('.mode = 0666,', '.mode = 0644,', 1))
+          print('IronFist Touch Engine V1 applied')
+          PYTOUCH
+          git -C kernel diff --check
+          git -C kernel diff > b23-source.patch
       - name: Configure compiler cache
         shell: bash
         run: |
@@ -282,13 +319,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: IronFist-B22-Reforged-BakaSU-DIAGNOSTIC-NOT-FLASHABLE
+          name: IronFist-B23-Reforged-Touch-V1-NOT-FLASHABLE
           path: |
             source-commit.txt
             bakasu-commit.txt
             compiler.txt
             compatibility.patch
             b19-source.patch
+            b23-source.patch
             bakasu-compatibility.patch
             bakasu-headers.log
             bakasu-preflight.log
