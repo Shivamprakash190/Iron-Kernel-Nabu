@@ -1,4 +1,4 @@
-name: IronFist Personal B21
+name: IronFist ArrowOS Baseline
 
 on:
   workflow_dispatch:
@@ -115,18 +115,17 @@ jobs:
           ln -s ../KernelSU/kernel drivers/kernelsu
           printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
-      - name: Fix BakaSU preinit ARM64 assembler
+      - name: Disable BakaSU preinit for boot diagnosis
         shell: bash
         run: |
           set -euxo pipefail
           python3 - <<'PYFIX'
           from pathlib import Path
-          p = Path('kernel/KernelSU/kernel/tools/code_generation/preinit_runner/preinit_runner.mk')
+          p = Path('kernel/KernelSU/kernel/tools/code_generation/code_generation.mk')
           s = p.read_text()
-          old = '$(CC) $(KSU_RUNNER_CFLAGS) -c -o $@.o $< &&'
-          new = '$(CC) $(KSU_RUNNER_CFLAGS) -fintegrated-as -c -o $@.o $< &&'
-          assert s.count(old) == 1, 'BakaSU runner command changed'
-          p.write_text(s.replace(old, new))
+          old = 'include $(KSU_SRC)/tools/code_generation/preinit_runner/preinit_runner.mk'
+          assert s.count(old) == 1, 'Unexpected BakaSU code generation rules'
+          p.write_text(s.replace(old, 'ccflags-y += -DKSU_NO_PREINIT'))
           PYFIX
           git -C kernel/KernelSU diff --check
           git -C kernel/KernelSU diff > bakasu-compatibility.patch
@@ -212,7 +211,12 @@ jobs:
             -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK -e KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
             -e KSU_MANUAL_HOOK_AUTO_INPUT_HOOK -e KALLSYMS -e KALLSYMS_ALL \
             -d KSU_DEBUG -d KSU_DISABLE_MANAGER -d KSU_DISABLE_POLICY
-          args=(O=out ARCH=arm64 CC="ccache clang --target=aarch64-linux-gnu" LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip HOSTCC=clang HOSTCXX=clang++ CROSS_COMPILE=/usr/bin/aarch64-linux-gnu- CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- SHELL=/bin/bash KCFLAGS=-fintegrated-as KAFLAGS=-fintegrated-as)
+          # Diagnostic SELinux mode: preserve original command line and policy support.
+          scripts/config --file out/.config \
+            --set-str LOCALVERSION "-IronFist-Reforged" -d LOCALVERSION_AUTO \
+            -e SECURITY_SELINUX -e SECURITY_SELINUX_DEVELOP \
+            --set-str CMDLINE "ramoops_memreserve=4M enforcing=0 androidboot.selinux=permissive"
+          args=(O=out ARCH=arm64 LOCALVERSION= CC="ccache clang --target=aarch64-linux-gnu" LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip HOSTCC=clang HOSTCXX=clang++ CROSS_COMPILE=/usr/bin/aarch64-linux-gnu- CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- SHELL=/bin/bash KCFLAGS=-fintegrated-as KAFLAGS=-fintegrated-as)
           make "${args[@]}" olddefconfig 2>&1 | tee ../config.log
           for opt in KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
             grep -qx "CONFIG_${opt}=y" out/.config
@@ -220,6 +224,10 @@ jobs:
           ! grep -q '^CONFIG_KSU_SUSFS=y' out/.config
           ! grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' out/.config
           ! grep -q '^CONFIG_CPU_BIG_ENDIAN=y' out/.config
+          grep -qx 'CONFIG_LOCALVERSION="-IronFist-Reforged"' out/.config
+          grep -qx 'CONFIG_SECURITY_SELINUX_DEVELOP=y' out/.config
+          grep -qx 'CONFIG_CMDLINE_EXTEND=y' out/.config
+          grep -q 'androidboot.selinux=permissive' out/.config
           diff -u ../arrow_kernel_config.txt out/.config > ../config-diff.txt || true
           timeout 15m make "${args[@]}" V=1 prepare 2>&1 | tee ../prepare.log
           make "${args[@]}" -j"$(nproc)" arch/arm64/lib/memcpy.o arch/arm64/lib/memmove.o arch/arm64/lib/memset.o arch/arm64/crypto/aes-ce.o drivers/vservices/session.o drivers/vservices/core_server.o fs/stat.o fs/open.o fs/exec.o kernel/reboot.o 2>&1 | tee ../preflight.log
@@ -235,15 +243,13 @@ jobs:
           } 2>&1 | tee ../bakasu-headers.log
           # Build BakaSU separately before the full kernel.
           make "${args[@]}" -j"$(nproc)" V=1 drivers/kernelsu/ 2>&1 | tee ../bakasu-preflight.log
-          runner=out/drivers/kernelsu/preinit/runner.elf
-          test -s "$runner"
-          llvm-readelf -h "$runner" | tee ../bakasu-runner-elf.txt
-          grep -Eq 'Machine:.*AArch64' ../bakasu-runner-elf.txt
-          grep -Eq 'Type:.*EXEC' ../bakasu-runner-elf.txt
-          echo 'Preflight compilation passed, including the ARM64 preinit runner.'
+          test ! -e out/drivers/kernelsu/preinit/runner.elf
+          test ! -e out/drivers/kernelsu/preinit/blob.o
+          echo 'Preflight passed with BakaSU preinit disabled.'
           make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee ../build.log
           test -s out/arch/arm64/boot/Image
           make "${args[@]}" -s kernelrelease | tee ../kernel-release.txt
+          grep -qx '4.14.180-IronFist-Reforged' ../kernel-release.txt
           sha256sum out/arch/arm64/boot/Image | tee ../sha256.txt
           llvm-readelf -h out/vmlinux > ../kernel-elf.txt
           llvm-nm out/vmlinux > ../kernel-symbols.txt
@@ -276,7 +282,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: IronFist-B21-BakaSU-TEST-NOT-FLASHABLE
+          name: IronFist-B22-Reforged-BakaSU-DIAGNOSTIC-NOT-FLASHABLE
           path: |
             source-commit.txt
             bakasu-commit.txt
@@ -286,7 +292,6 @@ jobs:
             bakasu-compatibility.patch
             bakasu-headers.log
             bakasu-preflight.log
-            bakasu-runner-elf.txt
             config.log
             config-diff.txt
             prepare.log
