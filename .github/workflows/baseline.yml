@@ -1,4 +1,4 @@
-name: IronFist Personal B20
+name: IronFist Personal B21
 
 on:
   workflow_dispatch:
@@ -223,6 +223,16 @@ jobs:
           diff -u ../arrow_kernel_config.txt out/.config > ../config-diff.txt || true
           timeout 15m make "${args[@]}" V=1 prepare 2>&1 | tee ../prepare.log
           make "${args[@]}" -j"$(nproc)" arch/arm64/lib/memcpy.o arch/arm64/lib/memmove.o arch/arm64/lib/memset.o arch/arm64/crypto/aes-ce.o drivers/vservices/session.o drivers/vservices/core_server.o fs/stat.o fs/open.o fs/exec.o kernel/reboot.o 2>&1 | tee ../preflight.log
+          # Generate real kernel and SELinux headers through their normal Kbuild rules.
+          # A standalone drivers/kernelsu/ build does not generate these prerequisites.
+          {
+            make "${args[@]}" V=1 init/version.o
+            make "${args[@]}" V=1 security/selinux/avc.o
+            for header in include/generated/compile.h security/selinux/flask.h security/selinux/av_permissions.h; do
+              test -s "out/$header"
+              ls -l "out/$header"
+            done
+          } 2>&1 | tee ../bakasu-headers.log
           # Build BakaSU separately before the full kernel.
           make "${args[@]}" -j"$(nproc)" V=1 drivers/kernelsu/ 2>&1 | tee ../bakasu-preflight.log
           runner=out/drivers/kernelsu/preinit/runner.elf
@@ -248,10 +258,10 @@ jobs:
         shell: bash
         run: |
           ccache -s > cache-stats.txt 2>&1 || true
-          for log in config.log prepare.log preflight.log bakasu-preflight.log build.log; do
+          for log in config.log prepare.log preflight.log bakasu-headers.log bakasu-preflight.log build.log; do
             if [ -f "$log" ]; then
               echo "=== $log ==="
-              grep -nE 'error:|fatal error:|undefined reference|Error [12]|\*\*\*' "$log" || true
+              grep -nE 'error:|fatal error:|undefined reference|unrecognized option|Error [12]|\*\*\*' "$log" || true
             fi
           done > errors.txt
           cat errors.txt
@@ -266,7 +276,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: IronFist-B20-BakaSU-TEST-NOT-FLASHABLE
+          name: IronFist-B21-BakaSU-TEST-NOT-FLASHABLE
           path: |
             source-commit.txt
             bakasu-commit.txt
@@ -274,6 +284,7 @@ jobs:
             compatibility.patch
             b19-source.patch
             bakasu-compatibility.patch
+            bakasu-headers.log
             bakasu-preflight.log
             bakasu-runner-elf.txt
             config.log
