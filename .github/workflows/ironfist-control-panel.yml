@@ -402,7 +402,7 @@ jobs:
                           String name = v.getClass().getName();
                           if (name.contains("NotificationPanelView") || name.contains("NotificationShadeWindowView")) {
                               
-                              v.setElevation(dp(c, 2));
+                              v.setBackgroundColor(Color.TRANSPARENT); v.setClipToOutline(false); v.setElevation(dp(c, 2));
                               break;
                           }
                           parent = v.getParent();
