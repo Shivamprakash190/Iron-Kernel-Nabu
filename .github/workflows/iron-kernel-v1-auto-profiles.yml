@@ -1,0 +1,474 @@
+name: Iron Kernel V1 Auto Profiles
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/iron-kernel-v1-auto-profiles.yml'
+permissions:
+  contents: read
+jobs:
+  package-and-test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Materialize B24-only root companion
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p module
+          cat > module/README.txt <<'IRON_FILE_0'
+          Iron Kernel V1 Auto Profiles — experimental BakaSU/KernelSU companion
+          Target: Xiaomi Pad 5 (nabu), ArrowOS Android 13, exact V1/B24 kernel release
+          4.14.180-IronFist-Reforged. Original V1 kernel image remains unchanged.
+          
+          Install once via your existing compatible root-module manager. This ZIP is
+          a userspace module, NOT a boot image, NOT a kernel flash ZIP. Reboot after install.
+          The module refuses to operate on other kernels or devices; no root hiding.
+          
+          Mode selection (no visible companion app):
+          - Battery Saver ON: extreme mode takes precedence. Schedutil; CPU limits at
+            up to 1036800/1401600/1497600 kHz; GPU at up to 345 MHz. Low limits selected
+            only from device-reported frequencies. Retain native thermal/charge protections.
+            Force-stop other RUNNING third-party apps once on entry, not on a loop.
+            Foreground and visible apps, protected packages, important role holders and
+            declared critical service apps are excluded. Force-stop can interrupt
+            third-party notifications, background sync, downloads, alarms and unsaved
+            state. Add additional exempt package names to protect.list before use.
+          - Battery Saver OFF + recognized foreground game: restores prior values and
+            writes no performance settings; uses original V1 gaming/touch/GPU behavior.
+            BGMI/BGMI Air and other listed games are recognized; category detection is
+            best-effort on the ROM. Unrecognized games can be added to games.list.
+          - Battery Saver OFF + ordinary foreground app: schedutil where available,
+            no frequency caps. No display overrides; Android chooses 60/120 Hz.
+          - Unknown Android state: restore and use V1 passthrough (fail-safe).
+          
+          Profile switching is polled approx. every 10s normally or 15s in gaming.
+          No wake locks, polling alarms, thermal bypass, background process hiding, input
+          modification or cheat features. Root module logs are available in
+          /dev/.iron-v1-profiles/status.log; the current mode is in /dev/.iron-v1-profiles/mode.
+          The controller restores journaled values on mode exit and module disable;
+          new ROM-imposed values are left untouched. Reboot resets runtime changes.
+          Driver or Power HAL writes may override these settings; no permanent reassertion.
+          Disable/uninstall the module and reboot if you notice instability.
+          Actual device performance and battery runtime have not been tested.
+          IRON_FILE_0
+          cat > module/customize.sh <<'IRON_FILE_1'
+          # KernelSU/BakaSU-style module install hooks, run by the manager.
+          ui_print "Iron Kernel V1 Auto Profiles — B24 only"
+          [ "$(uname -r)" = "4.14.180-IronFist-Reforged" ] || abort "This module is only for the original Iron Kernel V1 (B24)."
+          if [ "$(getprop ro.product.device)" != nabu ] && [ "$(getprop ro.product.vendor.device)" != nabu ]; then
+              abort "This module is only for Xiaomi Pad 5 (nabu)."
+          fi
+          set_perm "$MODPATH/service.sh" 0 0 0755
+          set_perm "$MODPATH/daemon.sh" 0 0 0755
+          set_perm "$MODPATH/uninstall.sh" 0 0 0755
+          set_perm "$MODPATH/games.list" 0 0 0644
+          ui_print "No kernel flash, no boot image replacement. Reboot to enable automatic profiles."
+          IRON_FILE_1
+          cat > module/daemon.sh <<'IRON_FILE_2'
+          #!/system/bin/sh
+          # Runtime-only tuner for the exact V1/B24 kernel release. No thermal or charger writes.
+          umask 077
+          MODDIR=${0%/*}
+          if [ "${1:-}" = "--test-mode" ]; then
+              [ -n "${IRON_TEST_ROOT:-}" ] || exit 90
+              BASE="$IRON_TEST_ROOT/sys"
+              STATE="$IRON_TEST_ROOT/state"
+              TEST=1
+          else
+              BASE=/sys
+              STATE=/dev/.iron-v1-profiles
+              TEST=0
+          fi
+          JOURNAL="$STATE/journal"
+          mkdir -p "$STATE" || exit 1
+          LOG="$STATE/status.log"
+          # Bounded, non-personal diagnostic log.
+          log() {
+              if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -ge 32768 ]; then : > "$LOG"; fi
+              printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" >> "$LOG"
+          }
+          number() { case "$1" in ''|*[!0-9]*) return 1;; esac; return 0; }
+          readval() { cat "$1" 2>/dev/null; }
+          # A write is journaled before touching sysfs. Only restore values still owned by us.
+          change() {
+              node="$1"; want="$2"
+              [ -r "$node" ] && [ -w "$node" ] || return 0
+              before=$(readval "$node")
+              [ -n "$before" ] && [ "$before" != "$want" ] || return 0
+              case "$before:$want" in *'|'*|*'
+          '*) return 1;; esac
+              printf '%s|%s|%s\n' "$node" "$before" "$want" >> "$JOURNAL" || return 1
+              if ! printf '%s\n' "$want" > "$node" 2>/dev/null; then
+                  log "write rejected: ${node##*/}"
+                  return 1
+              fi
+              actual=$(readval "$node")
+              if [ "$actual" != "$want" ]; then
+                  log "readback differs: ${node##*/}"
+                  # Preserve journal for the original requested value; never restore if driver/ROM owns it.
+                  return 1
+              fi
+              return 0
+          }
+          restore_all() {
+              [ -s "$JOURNAL" ] || return 0
+              # Undo in reverse order: max before min, then governor.
+              awk '{line[NR]=$0} END{for(i=NR;i>=1;i--) print line[i]}' "$JOURNAL" > "$STATE/reverse" || return 1
+              : > "$STATE/pending"
+              while IFS='|' read -r rnode rold rapplied; do
+                  case "$rnode" in "$BASE"/devices/system/cpu/cpufreq/policy*/scaling_governor|"$BASE"/devices/system/cpu/cpufreq/policy*/scaling_min_freq|"$BASE"/devices/system/cpu/cpufreq/policy*/scaling_max_freq|"$BASE"/class/kgsl/kgsl-3d0/devfreq/min_freq|"$BASE"/class/kgsl/kgsl-3d0/devfreq/max_freq) ;; *) continue;; esac
+                  [ "$(readval "$rnode")" = "$rapplied" ] || continue
+                  if ! printf '%s\n' "$rold" > "$rnode" 2>/dev/null || [ "$(readval "$rnode")" != "$rold" ]; then
+                      printf '%s|%s|%s\n' "$rnode" "$rold" "$rapplied" >> "$STATE/pending"
+                      log "restore pending: ${rnode##*/}"
+                  fi
+              done < "$STATE/reverse"
+              # Reverse the failed entries back to forward order before a retry.
+              awk '{line[NR]=$0} END{for(i=NR;i>=1;i--) print line[i]}' "$STATE/pending" > "$STATE/newjournal" || return 1
+              mv "$STATE/newjournal" "$JOURNAL"
+              rm -f "$STATE/reverse" "$STATE/pending"
+              [ ! -s "$JOURNAL" ]
+          }
+          # Select an actual supported frequency at or below the target.
+          cap_from_list() {
+              awk -v cap="$1" '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+$/ && $i<=cap && $i>best) best=$i} END{if(best>0) print best}'
+          }
+          cpu_cap() {
+              p="$1"; target="$2"
+              freqs=$(readval "$p/scaling_available_frequencies")
+              [ -n "$freqs" ] || freqs=$(awk '{print $1}' "$p/stats/time_in_state" 2>/dev/null)
+              cap=$(printf '%s\n' "$freqs" | cap_from_list "$target")
+              lo=$(readval "$p/scaling_min_freq"); hi=$(readval "$p/scaling_max_freq"); hwlo=$(readval "$p/cpuinfo_min_freq")
+              number "$lo" && number "$hi" && number "$hwlo" && number "$cap" || return 0
+              if [ "$hwlo" -lt "$lo" ] && [ "$hwlo" -le "$hi" ]; then
+                  change "$p/scaling_min_freq" "$hwlo" || true
+              fi
+              lo=$(readval "$p/scaling_min_freq")
+              number "$lo" || return 0
+              [ "$cap" -ge "$lo" ] && [ "$cap" -lt "$hi" ] && change "$p/scaling_max_freq" "$cap"
+              return 0
+          }
+          gpu_cap() {
+              g="$BASE/class/kgsl/kgsl-3d0"
+              freqs=$(readval "$g/gpu_available_frequencies")
+              cap=$(printf '%s\n' "$freqs" | cap_from_list 345000000)
+              low=$(printf '%s\n' "$freqs" | cap_from_list 257000000)
+              lo=$(readval "$g/devfreq/min_freq"); hi=$(readval "$g/devfreq/max_freq")
+              number "$cap" && number "$low" && number "$lo" && number "$hi" || return 0
+              [ "$low" -lt "$lo" ] && [ "$low" -le "$hi" ] && change "$g/devfreq/min_freq" "$low"
+              lo=$(readval "$g/devfreq/min_freq")
+              number "$lo" || return 0
+              [ "$cap" -ge "$lo" ] && [ "$cap" -lt "$hi" ] && change "$g/devfreq/max_freq" "$cap"
+              return 0
+          }
+          normal_governors() {
+              for p in "$BASE"/devices/system/cpu/cpufreq/policy*; do
+                  [ -d "$p" ] || continue
+                  if grep -qw schedutil "$p/scaling_available_governors" 2>/dev/null; then
+                      change "$p/scaling_governor" schedutil || true
+                  fi
+              done
+          }
+          apply_mode() {
+              requested="$1"
+              if ! restore_all; then
+                  log "previous restoration incomplete; deferring mode"
+                  return 1
+              fi
+              case "$requested" in
+                  gaming|passthrough)
+                      # ZERO profile writes. All V1 touch, GPU and CPU gaming behavior stays original.
+                      ;;
+                  normal)
+                      normal_governors
+                      ;;
+                  saver)
+                      normal_governors
+                      cpu_cap "$BASE/devices/system/cpu/cpufreq/policy0" 1036800
+                      cpu_cap "$BASE/devices/system/cpu/cpufreq/policy4" 1401600
+                      cpu_cap "$BASE/devices/system/cpu/cpufreq/policy7" 1497600
+                      gpu_cap
+                      # One targeted cleanup on entry; never force-stop the foreground or essential packages.
+                      if [ "$TEST" -eq 0 ]; then stop_background_apps; fi
+                      ;;
+                  *) return 1;;
+              esac
+              printf '%s\n' "$requested" > "$STATE/mode"
+              log "mode=$requested"
+          }
+          front_pkg() {
+              dumpsys activity activities 2>/dev/null | awk '
+                /topResumedActivity/ && !top {for(i=1;i<=NF;i++) if($i ~ /^u[0-9]+$/ && $(i+1) ~ /^[A-Za-z0-9_.]+\//){split($(i+1),a,"/");top=a[1];break}}
+                /mResumedActivity/ && !res {for(i=1;i<=NF;i++) if($i ~ /^u[0-9]+$/ && $(i+1) ~ /^[A-Za-z0-9_.]+\//){split($(i+1),a,"/");res=a[1];break}}
+                END{if(top)print top;else if(res)print res}'
+          }
+          # Extract the user's important role holders and service packages.
+          role_protected() {
+              ruser="$1"
+              {
+                  settings --user "$ruser" get secure default_input_method
+                  settings --user "$ruser" get secure enabled_input_methods
+                  settings --user "$ruser" get secure enabled_accessibility_services
+                  settings --user "$ruser" get secure enabled_notification_listeners
+                  settings --user "$ruser" get secure always_on_vpn_app
+                  settings --user "$ruser" get secure assistant
+                  cmd package resolve-activity --brief --user "$ruser" -a android.intent.action.MAIN -c android.intent.category.HOME
+                  cmd role holders --user "$ruser" android.app.role.DIALER
+                  cmd role holders --user "$ruser" android.app.role.SMS
+              } 2>/dev/null | tr ':; ' '\n\n\n' | sed -nE 's@^([A-Za-z0-9_.]+)(/[^[:space:]]*)?$@\1@p'
+          }
+          visible_packages() {
+              dumpsys activity activities 2>/dev/null | awk '
+                /(topResumedActivity|mResumedActivity|ResumedActivity)/ {
+                  for(i=1;i<=NF;i++) if($i ~ /^u[0-9]+$/ && $(i+1) ~ /^[A-Za-z0-9_.]+\//){split($(i+1),a,"/");print a[1];break}}
+                /ActivityRecord\{/ {last="";for(i=1;i<=NF;i++) if($i ~ /^u[0-9]+$/ && $(i+1) ~ /^[A-Za-z0-9_.]+\//){split($(i+1),a,"/");last=a[1];break}}
+                /mVisibleRequested=true|mVisible=true/ && last {print last}'
+          }
+          stop_background_apps() {
+              cur_user=$(am get-current-user 2>/dev/null)
+              number "$cur_user" || { log "cleanup skipped: user unknown"; return 0; }
+              front=$(front_pkg)
+              [ -n "$front" ] || { log "cleanup skipped: foreground unknown"; return 0; }
+              # Running third-party apps of the active Android user only.
+              ps -A -o USER,NAME 2>/dev/null | awk -v u="$cur_user" '$1 ~ ("^u"u"_a[0-9]+$"){split($2,a,":");print a[1]}' > "$STATE/running"
+              pm list packages -3 --user "$cur_user" 2>/dev/null | sed -n 's/^package://p' > "$STATE/third_party"
+              { printf '%s\n' "$front"; visible_packages; role_protected "$cur_user"; cat "$MODDIR/protect.list"; } > "$STATE/protected"
+              count=0
+              while IFS= read -r bg; do
+                  case "$bg" in ''|*[!A-Za-z0-9_.]*) continue;; esac
+                  grep -Fxq "$bg" "$STATE/running" || continue
+                  grep -Fxq "$bg" "$STATE/protected" && continue
+                  # Keep root managers, pen/notes apps and common accessibility/launcher hooks available.
+                  case "$bg" in *kernelsu*|*KernelSU*|*sukisu*|*SukiSU*|*bakasu*|*BakaSU*|*magisk*|*noteshelf*|*Noteshelf*|*fluidtouch*|*launcher*) continue;; esac
+                  # Never stop an app declaring critical service roles; skip if package dump fails.
+                  info=$(dumpsys package "$bg" 2>/dev/null) || continue
+                  [ -n "$info" ] || continue
+                  printf '%s\n' "$info" | grep -Eq 'BIND_(VPN_SERVICE|ACCESSIBILITY_SERVICE|INPUT_METHOD|DEVICE_ADMIN|NOTIFICATION_LISTENER_SERVICE|IN_CALL_SERVICE|TELECOM_CONNECTION_SERVICE)|android.permission.(MANAGE_DEVICE_ADMINS|REQUEST_INSTALL_PACKAGES)' && continue
+                  # Recheck visible apps immediately before stopping; abort cleanup if foreground unknown.
+                  live=$(front_pkg)
+                  [ -n "$live" ] || break
+                  [ "$bg" = "$live" ] && continue
+                  visible_packages | grep -Fxq "$bg" && continue
+                  if am force-stop --user "$cur_user" "$bg" >/dev/null 2>&1; then count=$((count+1)); fi
+              done < "$STATE/third_party"
+              rm -f "$STATE/running" "$STATE/third_party" "$STATE/protected"
+              log "saver cleanup: $count background user apps force-stopped"
+          }
+          is_game() {
+              pkg="$1"
+              case "$pkg" in ''|*[!A-Za-z0-9_.]*) return 1;; esac
+              # Explicit BGMI and popular-game names first; Android-declared game category when available.
+              grep -Fxq "$pkg" "$MODDIR/games.list" 2>/dev/null && return 0
+              dumpsys package "$pkg" 2>/dev/null | grep -Eq '^[[:space:]]*(category|appCategory)=(0|GAME)([[:space:]]|$)|(^|[[:space:]])IS_GAME([[:space:]]|$)'
+          }
+          if [ "$TEST" -eq 1 ]; then
+              case "$2" in restore) restore_all;; cleanup) stop_background_apps;; *) apply_mode "$2";; esac
+              exit $?
+          fi
+          # Verify V1/B24 at runtime; V2/V3 and other devices are untouched.
+          [ "$(id -u)" = 0 ] || exit 1
+          [ "$(uname -r)" = "4.14.180-IronFist-Reforged" ] || { log "unsupported kernel; inactive"; exit 1; }
+          device=$(getprop ro.product.device)
+          vendor_device=$(getprop ro.product.vendor.device)
+          [ "$device" = nabu ] || [ "$vendor_device" = nabu ] || { log "unsupported device; inactive"; exit 1; }
+          if [ "${1:-}" = "--restore" ]; then restore_all; exit $?; fi
+          # Single controller process. Prevent duplicate polling and conflicting writes.
+          if [ -r "$STATE/pid" ]; then
+              other=$(readval "$STATE/pid")
+              if number "$other" && kill -0 "$other" 2>/dev/null && tr '\000' ' ' < "/proc/$other/cmdline" | grep -Fq "$MODDIR/daemon.sh"; then exit 0; fi
+          fi
+          printf '%s\n' "$$" > "$STATE/pid"
+          cleanup() { restore_all || true; printf 'inactive\n' > "$STATE/mode"; rm -f "$STATE/pid"; }
+          trap 'exit 0' TERM INT HUP
+          trap cleanup EXIT
+          while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 5; done
+          # Restore stale same-boot changes from a controller crash, if any.
+          restore_all || true
+          mode=unknown
+          last_pkg=
+          last_game=0
+          fails=0
+          while [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ]; do
+              low_power=$(settings get global low_power 2>/dev/null)
+              case "$low_power" in
+                  1) requested=saver; fails=0;;
+                  0)
+                      fails=0
+                      pkg=$(front_pkg)
+                      if [ "$pkg" != "$last_pkg" ]; then
+                          last_pkg="$pkg"; last_game=0
+                          [ -n "$pkg" ] && is_game "$pkg" && last_game=1
+                      fi
+                      if [ -z "$pkg" ]; then requested=passthrough
+                      elif [ "$last_game" = 1 ]; then requested=gaming
+                      else requested=normal; fi
+                      ;;
+                  *)
+                      fails=$((fails+1))
+                      if [ "$fails" -ge 3 ]; then requested=passthrough; else sleep 10; continue; fi
+                      ;;
+              esac
+              if [ "$mode" != "$requested" ]; then
+                  if apply_mode "$requested"; then mode="$requested"; fi
+              fi
+              # No wake locks, alarms, process hiding, network filtering or repeated force-stops.
+              case "$mode" in gaming) sleep 15;; *) sleep 10;; esac
+          done
+          IRON_FILE_2
+          cat > module/games.list <<'IRON_FILE_3'
+          # Exact foreground package names, one per line. Android game category is also checked.
+          com.pubg.imobile
+          com.krafton.bgmilite
+          com.tencent.ig
+          com.pubg.krmobile
+          com.rekoo.pubgm
+          com.vng.pubgmobile
+          com.tencent.iglite
+          com.activision.callofduty.shooter
+          com.garena.game.codm
+          com.dts.freefireth
+          com.dts.freefiremax
+          com.mobile.legends
+          com.miHoYo.GenshinImpact
+          com.HoYoverse.hkrpgoversea
+          com.mojang.minecraftpe
+          IRON_FILE_3
+          cat > module/module.prop <<'IRON_FILE_4'
+          id=iron_v1_auto_profiles
+          name=Iron Kernel V1 Auto Profiles
+          version=1.0-beta
+          versionCode=1
+          author=Shivam Prakash
+          description=V1/B24-only automatic Normal, Gaming (untouched V1), and Extreme Battery Saver profiles. No app UI; reversible runtime settings.
+          IRON_FILE_4
+          cat > module/protect.list <<'IRON_FILE_5'
+          # Add exact third-party package names to exempt them from force-stop, one per line.
+          com.termux
+          com.android.systemui
+          com.google.android.inputmethod.latin
+          com.google.android.apps.messaging
+          com.google.android.dialer
+          com.android.dialer
+          com.fluidtouch.noteshelf
+          com.fluidtouch.noteshelf2
+          com.fluidtouch.noteshelf3
+          IRON_FILE_5
+          cat > module/service.sh <<'IRON_FILE_6'
+          #!/system/bin/sh
+          MODDIR=${0%/*}
+          # Late-start service: wait for Android boot in the daemon, not in the module manager.
+          sh "$MODDIR/daemon.sh" >/dev/null 2>&1 &
+          IRON_FILE_6
+          cat > module/uninstall.sh <<'IRON_FILE_7'
+          #!/system/bin/sh
+          MODDIR=${0%/*}
+          STATE=/dev/.iron-v1-profiles
+          pid=$(cat "$STATE/pid" 2>/dev/null)
+          case "$pid" in ''|*[!0-9]*) ;; *)
+              if [ -r "/proc/$pid/cmdline" ] && tr '\000' ' ' < "/proc/$pid/cmdline" | grep -Fq "$MODDIR/daemon.sh"; then
+                  kill -TERM "$pid" 2>/dev/null || true
+                  i=0
+                  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 20 ]; do sleep 1; i=$((i+1)); done
+              fi
+              ;;
+          esac
+          # Restore any stale values if the daemon has exited.
+          active=0
+          pid=$(cat "$STATE/pid" 2>/dev/null)
+          case "$pid" in ''|*[!0-9]*) ;; *)
+              if [ -r "/proc/$pid/cmdline" ] && tr '\000' ' ' < "/proc/$pid/cmdline" | grep -Fq "$MODDIR/daemon.sh"; then active=1; fi;;
+          esac
+          if [ "$active" -eq 0 ] && [ -f "$MODDIR/daemon.sh" ]; then
+              rm -f "$STATE/pid"
+              sh "$MODDIR/daemon.sh" --restore >/dev/null 2>&1 || true
+          fi
+          IRON_FILE_7
+          cat > test_profiles.py <<'IRON_TESTS'
+          import os, pathlib, subprocess, tempfile
+          root=pathlib.Path(tempfile.mkdtemp(prefix="iron-test-"))
+          base=root/"sys"
+          module=pathlib.Path(__file__).parent/"module"
+          def file(path, val):
+              p=base/path; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(str(val)+"\n"); return p
+          specs={0:(300000,576000,1785600,1036800),4:(710400,710400,2419200,1401600),7:(825600,825600,2956800,1497600)}
+          orig={}
+          for i,(hw,lo,hi,cap) in specs.items():
+              path=f"devices/system/cpu/cpufreq/policy{i}/"
+              for k,v in {"scaling_min_freq":lo,"scaling_max_freq":hi,"scaling_governor":"performance","scaling_available_governors":"performance schedutil","scaling_available_frequencies":f"{hw} {lo} {cap} {hi}","cpuinfo_min_freq":hw}.items():
+                  orig[file(path+k,v)]=str(v)
+          g="class/kgsl/kgsl-3d0/"
+          for k,v in {"gpu_available_frequencies":"257000000 345000000 427000000 675000000","devfreq/min_freq":427000000,"devfreq/max_freq":675000000}.items():
+              orig[file(g+k,v)]=str(v)
+          def setmode(mode):
+              subprocess.run(["sh",str(module/"daemon.sh"),"--test-mode",mode],env={**os.environ,"IRON_TEST_ROOT":str(root)},check=True)
+          def get(k):return (base/k).read_text().strip()
+          setmode("normal")
+          assert all(get(f"devices/system/cpu/cpufreq/policy{i}/scaling_governor")=="schedutil" for i in specs)
+          setmode("gaming")
+          assert all(p.read_text().strip()==v for p,v in orig.items()),"gaming restoration failed"
+          setmode("saver")
+          for i,(hw,lo,hi,cap) in specs.items():
+              p=f"devices/system/cpu/cpufreq/policy{i}/"
+              assert get(p+"scaling_min_freq")==str(hw)
+              assert get(p+"scaling_max_freq")==str(cap)
+              assert get(p+"scaling_governor")=="schedutil"
+          assert get(g+"devfreq/min_freq")=="257000000"
+          assert get(g+"devfreq/max_freq")=="345000000"
+          setmode("gaming")
+          assert all(p.read_text().strip()==v for p,v in orig.items()),"saver->gaming restore failed"
+          setmode("saver")
+          # Simulate native thermal/ROM reduction; restoration must not overwrite its newer settings.
+          external=base/"devices/system/cpu/cpufreq/policy0/scaling_max_freq"
+          external.write_text("844800\n")
+          setmode("normal")
+          assert external.read_text().strip()=="844800","external change overwritten"
+          assert get(g+"devfreq/max_freq")=="675000000"
+          setmode("restore")
+          assert get("devices/system/cpu/cpufreq/policy0/scaling_governor")=="performance"
+          # Invalid mode safely does not write values.
+          print("PASS: Normal, Gaming, Saver switching, caps, restoration, external override preservation")
+          # Mock Android commands to validate scoped force-stop behavior without touching real apps.
+          bin=root/"bin"; bin.mkdir()
+          def mock(name,body):
+              f=bin/name; f.write_text("#!/bin/sh\n"+body+"\n");f.chmod(0o755)
+          mock("am", '''if [ "$1" = get-current-user ]; then echo 0
+          elif [ "$1" = force-stop ]; then printf '%s\n' "$4" >> "$IRON_TEST_ROOT/stopped"; fi''')
+          mock("ps",'''printf 'USER NAME\nu0_a123 com.notes.active\nu0_a124 com.social.background\nu0_a125 com.vpn.keep\nu0_a126 com.keyboard.keep\nu0_a127 com.multiwindow.keep\nu10_a128 com.other.user\nu0_a129 com.termux\n' ''')
+          mock("pm", '''printf 'package:com.notes.active\npackage:com.social.background\npackage:com.vpn.keep\npackage:com.keyboard.keep\npackage:com.multiwindow.keep\npackage:com.other.user\npackage:com.termux\npackage:com.notrunning\n' ''')
+          mock("settings",'''case "$*" in *default_input_method*) echo com.keyboard.keep/.Ime;; *) echo null;; esac''')
+          mock("cmd","exit 1")
+          mock("dumpsys",'''case "$1:$2" in
+          activity:activities)
+            [ ! -f "$IRON_TEST_ROOT/unknown" ] || exit 0
+            printf 'topResumedActivity=ActivityRecord{abc u0 com.notes.active/.Main t1}\n mResumedActivity: ActivityRecord{def u0 com.multiwindow.keep/.Main t2}\n' ;;
+          package:com.vpn.keep) echo android.permission.BIND_VPN_SERVICE ;;
+          package:*) echo "Package [$2]" ;;
+          esac''')
+          env={**os.environ,"IRON_TEST_ROOT":str(root),"PATH":str(bin)+":"+os.environ["PATH"]}
+          subprocess.run(["sh",str(module/"daemon.sh"),"--test-mode","cleanup"],env=env,check=True)
+          assert (root/"stopped").read_text().splitlines()==["com.social.background"],(root/"stopped").read_text()
+          (root/"stopped").unlink()
+          (root/"unknown").touch()
+          subprocess.run(["sh",str(module/"daemon.sh"),"--test-mode","cleanup"],env=env,check=True)
+          assert not (root/"stopped").exists()
+          print("PASS: targeted force-stop, current user, visible/foreground app, keyboard, VPN, allowlist and unknown-foreground safeguards")
+          IRON_TESTS
+          chmod 755 module/*.sh
+          for f in module/*.sh; do sh -n "$f"; done
+          python3 test_profiles.py | tee test-results.txt
+          (cd module && zip -X -r ../Iron-Kernel-V1-Auto-Profiles-v1.0-beta.zip .)
+          unzip -t Iron-Kernel-V1-Auto-Profiles-v1.0-beta.zip
+          sha256sum Iron-Kernel-V1-Auto-Profiles-v1.0-beta.zip | tee sha256.txt
+      - name: Upload module and validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-Kernel-V1-Auto-Profiles
+          path: |
+            Iron-Kernel-V1-Auto-Profiles-v1.0-beta.zip
+            test-results.txt
+            sha256.txt
+            module/
+          retention-days: 14
+          if-no-files-found: error
