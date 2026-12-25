@@ -15,6 +15,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev libdw-dev dwarves device-tree-compiler rsync
+          test -f /usr/include/dwarf.h
+          test -f /usr/include/elfutils/libdw.h
       - name: Fetch pinned source and compiler
         run: |
           git init kernel
