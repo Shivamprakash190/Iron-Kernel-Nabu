@@ -1,0 +1,503 @@
+name: Iron Kernel V3 Battery Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/iron-kernel-v3-build.yml'
+      - 'configs/iron-kernel-v3.config'
+
+permissions:
+  contents: read
+
+jobs:
+  build-v3:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    env:
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_COMPILERCHECK: content
+      KBUILD_BUILD_USER: IronKernel
+      KBUILD_BUILD_HOST: Nabu
+      BAKASU_REF: 4ccbfff022d30158990098e915066f10dc273534
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y --no-install-recommends \
+            clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi bc bison flex \
+            libssl-dev libelf-dev libncurses-dev device-tree-compiler ccache curl xxd
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ironfist-arrow-clang14-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ironfist-arrow-clang14-
+      - name: Download original ArrowOS source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git init kernel
+          git -C kernel remote add origin https://github.com/ArrowOS-Devices/android_kernel_xiaomi_nabu.git
+          for attempt in 1 2 3; do
+            if git -C kernel fetch --depth=1 origin 1f9fa708d7f57bf5c4b62329c3129b47ac538af6; then
+              break
+            fi
+            test "$attempt" -lt 3
+            sleep 15
+          done
+          git -C kernel checkout --detach FETCH_HEAD
+          git -C kernel rev-parse HEAD > source-commit.txt
+          test "$(cat source-commit.txt)" = "1f9fa708d7f57bf5c4b62329c3129b47ac538af6"
+      - name: Apply eight B18 compatibility fixes
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root = Path('kernel')
+          def replace_once(s, old, new):
+              assert s.count(old) == 1, repr(old)
+              return s.replace(old, new, 1)
+          p = root / 'arch/arm64/kernel/vdso/gettimeofday.S'
+          s = p.read_text()
+          old = 'clock_gettime_return, shift=1'
+          assert s.count(old) == 3
+          p.write_text(s.replace(old, 'clock_gettime_return shift=1'))
+          p = root / 'arch/arm64/crypto/aes-modes.S'
+          s = p.read_text()
+          s, n = re.subn(r'(?m)^[ \t]*ldr[ \t]+q8,[ \t]*=0x30000000200000001[^\n]*$',
+                         '\tldr\tq8, 991f\n\tb\t992f\n\t.balign 16\n991:\n\t.octa 0x30000000200000001\n992:', s)
+          assert n == 1
+          p.write_text(s)
+          for symbol in ('memcpy', 'memmove', 'memset'):
+              p = root / f'arch/arm64/lib/{symbol}.S'
+              s = p.read_text()
+              assert f'.weak {symbol}' in s
+              p.write_text(replace_once(s, f'ENTRY({symbol})', f'\t.align 2\n{symbol}:'))
+          p = root / 'drivers/vservices/session.c'
+          s = p.read_text()
+          start = s.index('int vs_session_handle_message(')
+          end = s.index('EXPORT_SYMBOL_GPL(vs_session_handle_message);', start)
+          b = s[start:end]
+          b = replace_once(b, '\tstruct vs_transport *transport;\n', '')
+          b = replace_once(b, '\ttransport = session->transport;\n', '')
+          p.write_text(s[:start] + b + s[end:])
+          p = root / 'drivers/vservices/core_server.c'
+          s = p.read_text()
+          start = s.index('static int init_transport_resource_allocation(')
+          end = s.index('\n}', start)
+          b = s[start:end]
+          b = replace_once(b, '\tint err;', '\tunsigned int out_quota, in_quota;\n\tunsigned int out_notify, in_notify;\n\tint err;')
+          for func, field, var in [('get_quota_limits','quota_remaining','quota'),('get_notify_bits','notify_map_bits','notify')]:
+              pattern = rf'transport->vt->{func}\(transport,\s*&server->out_{field},\s*&server->in_{field}\);'
+              repl = f'transport->vt->{func}(transport, &out_{var}, &in_{var});\n\tserver->out_{field} = out_{var};\n\tserver->in_{field} = in_{var};'
+              b, n = re.subn(pattern, repl, b)
+              assert n == 1, func
+          p.write_text(s[:start] + b + s[end:])
+          print('All eight B18 fixes applied.')
+          PY
+          git -C kernel diff --check
+          git -C kernel diff > compatibility.patch
+      - name: Integrate pinned BakaSU source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd kernel
+          git clone https://github.com/Baka-SU/BakaSU.git KernelSU
+          git -C KernelSU checkout --detach "$BAKASU_REF"
+          test "$(git -C KernelSU rev-parse HEAD)" = "$BAKASU_REF"
+          git -C KernelSU rev-parse HEAD > ../bakasu-commit.txt
+          test ! -e drivers/kernelsu
+          ln -s ../KernelSU/kernel drivers/kernelsu
+          printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+      - name: Disable BakaSU preinit for boot diagnosis
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYFIX'
+          from pathlib import Path
+          p = Path('kernel/KernelSU/kernel/tools/code_generation/code_generation.mk')
+          s = p.read_text()
+          old = 'include $(KSU_SRC)/tools/code_generation/preinit_runner/preinit_runner.mk'
+          assert s.count(old) == 1, 'Unexpected BakaSU code generation rules'
+          p.write_text(s.replace(old, 'ccflags-y += -DKSU_NO_PREINIT'))
+          PYFIX
+          git -C kernel/KernelSU diff --check
+          git -C kernel/KernelSU diff > bakasu-compatibility.patch
+      - name: Apply manual hooks for ArrowOS 4.14
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('kernel')
+          def once(s, old, new):
+              assert s.count(old) == 1, repr(old)
+              return s.replace(old, new, 1)
+          def guard(code):
+              return '#ifdef CONFIG_KSU_MANUAL_HOOK\n' + code + '\n#endif\n'
+          def edit_func(s, sig, transform):
+              start = s.index('\n' + sig) + 1
+              end = s.index('\n}', start) + 2
+              return s[:start] + transform(s[start:end]) + s[end:]
+          p = root / 'fs/stat.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE4(newfstatat,'
+          marker = '#if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)'
+          decl = guard('extern int ksu_handle_stat(int *, const char __user **, int *);\nextern void ksu_handle_newfstat_ret(unsigned int *, struct stat __user **);\n#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\nextern void ksu_handle_fstat64_ret(unsigned long *, struct stat64 __user **);\n#endif')
+          s = once(s, marker, decl + '\n' + marker)
+          for sig in ('SYSCALL_DEFINE4(newfstatat,', 'SYSCALL_DEFINE4(fstatat64,'):
+              s = edit_func(s, sig, lambda b: once(b, '\terror = vfs_fstatat(', guard('\tksu_handle_stat(&dfd, &filename, &flag);') + '\terror = vfs_fstatat('))
+          for sig, hook in [('SYSCALL_DEFINE2(newfstat,','ksu_handle_newfstat_ret'),('SYSCALL_DEFINE2(fstat64,','ksu_handle_fstat64_ret')]:
+              s = edit_func(s, sig, lambda b: once(b, '\treturn error;', guard(f'\t{hook}(&fd, &statbuf);') + '\treturn error;'))
+          p.write_text(s)
+          p = root / 'fs/open.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE3(faccessat,'
+          s = edit_func(s, sig, lambda b: once(b, '\tif (mode & ~S_IRWXO)', guard('\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);') + '\tif (mode & ~S_IRWXO)'))
+          s = once(s, sig, guard('extern int ksu_handle_faccessat(int *, const char __user **, int *, int *);') + '\n' + sig)
+          p.write_text(s)
+          p = root / 'fs/exec.c'
+          s = p.read_text()
+          sig = 'static int do_execveat_common('
+          def exec_hook(b):
+              marker = '\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n'
+              b = once(b, marker, marker + '\n' + guard('\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);'))
+              marker = '\tputname(filename);\n\tif (displaced)\n\t\tput_files_struct(displaced);\n\treturn retval;'
+              b = once(b, marker, '\tif (displaced)\n\t\tput_files_struct(displaced);\n\tgoto out_ret;')
+              b = once(b, 'out_ret:\n\tputname(filename);', 'out_ret:\n' + guard('\tif (filename)\n\t\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);') + '\tputname(filename);')
+              return b
+          s = edit_func(s, sig, exec_hook)
+          s = once(s, sig, guard('extern int ksu_handle_execveat(int *, struct filename **, void *, void *, int *);\nextern int ksu_handle_post_execveat(int *, struct filename **, void *, void *, int *, int *);') + '\n' + sig)
+          p.write_text(s)
+          p = root / 'kernel/reboot.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE4(reboot,'
+          s = edit_func(s, sig, lambda b: once(b, '\tint ret = 0;\n', '\tint ret = 0;\n\n' + guard('\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);')))
+          s = once(s, sig, guard('extern int ksu_handle_sys_reboot(int, int, unsigned int, void __user **);') + '\n' + sig)
+          p.write_text(s)
+          print('BakaSU manual hook source edits applied.')
+          PY
+          git -C kernel diff --check
+          git -C kernel diff > b19-source.patch
+      - name: IronFist Touch Engine V1
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYTOUCH'
+          from pathlib import Path
+          p = Path('kernel/drivers/input/touchscreen/nt36523/nt36xxx.c')
+          s = p.read_text()
+          def replace(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new, 1)
+          # Preserve upstream default game mode and wake/recovery behavior.
+          replace('nvt_mode >= Touch_Mode_NUM && nvt_mode < 0',
+                  'nvt_mode >= Touch_Mode_NUM || nvt_mode < 0')
+          replace('static void update_touchfeature_value_work(struct work_struct *work) {\n\tuint8_t ret = 0;',
+                  'static void update_touchfeature_value_work(struct work_struct *work) {\n\tint ret = 0;')
+          p.write_text(s)
+          p = Path('kernel/kernel/power/power.h')
+          s = p.read_text()
+          assert s.count('.mode = 0666,') == 1
+          p.write_text(s.replace('.mode = 0666,', '.mode = 0644,', 1))
+          print('IronFist Touch Engine V1 applied')
+          PYTOUCH
+          git -C kernel diff --check
+          git -C kernel diff > b23-source.patch
+      - name: IronFist B24 LZ4 ZRAM default
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYZRAM'
+          from pathlib import Path
+          p = Path('kernel/drivers/block/zram/zram_drv.c')
+          s = p.read_text()
+          old = 'static const char *default_compressor = "lzo";'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'static const char *default_compressor = "lz4";', 1))
+          PYZRAM
+          git -C kernel diff --check
+          git -C kernel diff > b24-source.patch
+      - name: Apply Iron Battery Engine V3
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYBATTERY'
+          from pathlib import Path
+          p = Path('kernel/drivers/cpufreq/cpu-boost.c')
+          s = p.read_text()
+          def replace(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new, 1)
+          replace('static unsigned int input_boost_ms = 40;',
+                  'static bool iron_battery_mode = true;\n'
+                  'module_param(iron_battery_mode, bool, 0644);\n'
+                  'MODULE_PARM_DESC(iron_battery_mode, "Suppress ordinary input boosts; preserve power-key wake boost");\n'
+                  'static unsigned int input_boost_ms = 40;')
+          replace('static void do_input_boost(struct work_struct *work)\n{\n'
+                  '\tunsigned int i, ret;\n\tstruct cpu_sync *i_sync_info;\n',
+                  'static void do_input_boost(struct work_struct *work)\n{\n'
+                  '\tunsigned int i, ret;\n\tstruct cpu_sync *i_sync_info;\n'
+                  '\tif (READ_ONCE(iron_battery_mode))\n\t\treturn;\n')
+          replace('static void cpuboost_input_event(struct input_handle *handle,\n'
+                  '\t\tunsigned int type, unsigned int code, int value)\n{\n\tu64 now;\n',
+                  'static void cpuboost_input_event(struct input_handle *handle,\n'
+                  '\t\tunsigned int type, unsigned int code, int value)\n{\n\tu64 now;\n'
+                  '\tif (READ_ONCE(iron_battery_mode) && !(type == EV_KEY && code == KEY_POWER))\n\t\treturn;\n')
+          replace('void touch_irq_boost(void)\n{\n\tu64 now;\n',
+                  'void touch_irq_boost(void)\n{\n\tu64 now;\n'
+                  '\tif (READ_ONCE(iron_battery_mode))\n\t\treturn;\n')
+          p.write_text(s)
+          PYBATTERY
+          git -C kernel diff --check
+          git -C kernel diff -- drivers/cpufreq/cpu-boost.c > iron-v3-battery.patch
+      - name: Apply Iron GPU responsive window (default off)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          printf '%s  %s\n' 3fea8ff8be7dcb29aafee262c480056b9bea2c47d34d90694eb895646af767f1 kernel/drivers/gpu/msm/kgsl_pwrscale.c | sha256sum -c -
+          cat > iron-kernel-b25-gpu.patch <<'GPU_PATCH'
+          diff --git a/drivers/gpu/msm/kgsl_pwrscale.c b/drivers/gpu/msm/kgsl_pwrscale.c
+          --- a/drivers/gpu/msm/kgsl_pwrscale.c
+          +++ b/drivers/gpu/msm/kgsl_pwrscale.c
+          @@ -16,6 +16,7 @@
+           #include <linux/hrtimer.h>
+           #include <linux/devfreq_cooling.h>
+           #include <linux/pm_opp.h>
+          +#include <linux/moduleparam.h>
+           
+           #include "kgsl.h"
+           #include "kgsl_pwrscale.h"
+          @@ -33,6 +34,22 @@
+           #define MIN_SLEEP_PERIODS	3
+           #define MIN_SLEEP_PERCENT	5
+           
+          +/*
+          + * Iron GPU: use an 8 ms governor window for high-refresh workloads.
+          + * Keep the original 10 ms window available at runtime.
+          + * This does not modify power levels, thermal caps or idle policy.
+          + */
+          +static bool iron_gpu_responsive = false;
+          +module_param(iron_gpu_responsive, bool, 0644);
+          +MODULE_PARM_DESC(iron_gpu_responsive,
+          +	"Use 8 ms KGSL governor window (default N uses stock 10 ms)");
+          +
+          +static unsigned int iron_gpu_window_us(void)
+          +{
+          +	return READ_ONCE(iron_gpu_responsive) ? 8000 :
+          +		KGSL_GOVERNOR_CALL_INTERVAL;
+          +}
+          +
+           static struct kgsl_popp popp_param[POPP_MAX] = {
+           	{0, 0},
+           	{-5, 20},
+          @@ -109,7 +126,7 @@
+           	psc->time = ktime_get();
+           
+           	psc->next_governor_call = ktime_add_us(psc->time,
+          -			KGSL_GOVERNOR_CALL_INTERVAL);
+          +			iron_gpu_window_us());
+           
+           	/* to call devfreq_resume_device() from a kernel thread */
+           	queue_work(psc->devfreq_wq, &psc->devfreq_resume_ws);
+          @@ -196,7 +213,7 @@
+           		return;
+           
+           	device->pwrscale.next_governor_call = ktime_add_us(t,
+          -			KGSL_GOVERNOR_CALL_INTERVAL);
+          +			iron_gpu_window_us());
+           
+           	/* to call update_devfreq() from a kernel thread */
+           	if (device->state != KGSL_STATE_SLUMBER)
+          @@ -218,7 +235,7 @@
+           				&kgsl_midframe->timer);
+           
+           		hrtimer_start(&kgsl_midframe->timer,
+          -				ns_to_ktime(KGSL_GOVERNOR_CALL_INTERVAL
+          +				ns_to_ktime(iron_gpu_window_us()
+           					* NSEC_PER_USEC), HRTIMER_MODE_REL);
+           	}
+           }
+          @@ -1015,7 +1032,7 @@
+           				kgsl_pwrscale_midframe_timer_check);
+           
+           	pwrscale->next_governor_call = ktime_add_us(ktime_get(),
+          -			KGSL_GOVERNOR_CALL_INTERVAL);
+          +			iron_gpu_window_us());
+           
+           	/* history tracking */
+           	for (i = 0; i < KGSL_PWREVENT_MAX; i++) {
+          GPU_PATCH
+          git -C kernel apply --check ../iron-kernel-b25-gpu.patch
+          git -C kernel apply ../iron-kernel-b25-gpu.patch
+          git -C kernel diff --check
+      - name: Configure compiler cache
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$CCACHE_DIR"
+          ccache --max-size=2G
+          ccache --zero-stats
+          ccache --show-config
+      - name: Configure and compile V3
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH=/usr/lib/llvm-14/bin:$PATH
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          clang --version | tee compiler.txt
+          printf 'int test(void) { return 0; }\n' > /tmp/test.c
+          clang --target=aarch64-linux-gnu -fintegrated-as -fstack-protector-strong -ffreestanding -c /tmp/test.c -o /tmp/test.o
+          llvm-readelf -h /tmp/test.o
+          cd kernel
+          mkdir -p out
+          cp ../arrow_kernel_config.txt out/.config
+          # Merge the validated v3 profile before applying B25 compatibility settings.
+          python3 - <<'PYV3'
+          from pathlib import Path
+          import re
+          config = Path('out/.config')
+          profile = Path('../configs/iron-kernel-v3.config')
+          values = {}
+          for line in profile.read_text().splitlines():
+              line = line.strip()
+              if re.match(r'^CONFIG_\w+=', line):
+                  key, value = line.split('=', 1)
+                  values[key] = '# ' + key + ' is not set' if value == 'n' else line
+              elif re.match(r'^# CONFIG_\w+ is not set$', line):
+                  values[line.split()[1]] = line
+          output = []
+          for line in config.read_text().splitlines():
+              match = re.match(r'^(?:# )?(CONFIG_\w+)(?:=| is not set)', line)
+              if not match or match.group(1) not in values:
+                  output.append(line)
+          config.write_text('\n'.join(output + list(values.values())) + '\n')
+          PYV3
+          scripts/config --file out/.config -d CC_STACKPROTECTOR_NONE -d CC_STACKPROTECTOR_REGULAR -e CC_STACKPROTECTOR_STRONG
+          scripts/config --file out/.config \
+            -e KSU -e KSU_MANUAL_HOOK -d KSU_TRACEPOINT_HOOK -d KSU_SUSFS \
+            -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK -e KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
+            -e KSU_MANUAL_HOOK_AUTO_INPUT_HOOK -e KALLSYMS -e KALLSYMS_ALL \
+            -d KSU_DEBUG -d KSU_DISABLE_MANAGER -d KSU_DISABLE_POLICY
+          # Experimental development build: request permissive SELinux at boot.
+          scripts/config --file out/.config \
+            --set-str LOCALVERSION "-IronKernel-V3" -d LOCALVERSION_AUTO \
+            -e SECURITY_SELINUX -e SECURITY_SELINUX_DEVELOP \
+            --set-str CMDLINE "ramoops_memreserve=4M androidboot.selinux=permissive"
+          scripts/config --file out/.config -e ZRAM -e CRYPTO_LZ4
+          args=(O=out ARCH=arm64 LOCALVERSION= CC="ccache clang --target=aarch64-linux-gnu" LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip HOSTCC=clang HOSTCXX=clang++ CROSS_COMPILE=/usr/bin/aarch64-linux-gnu- CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- SHELL=/bin/bash KCFLAGS=-fintegrated-as KAFLAGS=-fintegrated-as)
+          make "${args[@]}" olddefconfig 2>&1 | tee ../config.log
+          for opt in ZRAM CRYPTO_LZ4 KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
+            grep -qx "CONFIG_${opt}=y" out/.config
+          done
+          ! grep -q '^CONFIG_KSU_SUSFS=y' out/.config
+          ! grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' out/.config
+          ! grep -q '^CONFIG_CPU_BIG_ENDIAN=y' out/.config
+          grep -qx 'CONFIG_LOCALVERSION="-IronKernel-V3"' out/.config
+          grep -qx 'CONFIG_SECURITY_SELINUX_DEVELOP=y' out/.config
+          grep -qx 'CONFIG_CMDLINE_EXTEND=y' out/.config
+          grep -Eq '^CONFIG_CMDLINE=.*androidboot.selinux=permissive' out/.config
+          grep -qx 'CONFIG_CC_STACKPROTECTOR_STRONG=y' out/.config
+          for opt in HZ_100 NO_HZ_IDLE CPU_IDLE WQ_POWER_EFFICIENT_DEFAULT CPU_BOOST CPU_FREQ_DEFAULT_GOV_SCHEDUTIL SCHED_WALT PREEMPT SUSPEND; do
+            grep -qx "CONFIG_${opt}=y" out/.config
+          done
+          grep -qx 'CONFIG_HZ=100' out/.config
+          diff -u ../arrow_kernel_config.txt out/.config > ../config-diff.txt || true
+          timeout 15m make "${args[@]}" V=1 prepare 2>&1 | tee ../prepare.log
+          make "${args[@]}" -j"$(nproc)" arch/arm64/lib/memcpy.o arch/arm64/lib/memmove.o arch/arm64/lib/memset.o arch/arm64/crypto/aes-ce.o drivers/vservices/session.o drivers/vservices/core_server.o drivers/gpu/msm/kgsl_pwrscale.o drivers/cpufreq/cpu-boost.o drivers/input/touchscreen/nt36523/nt36xxx.o fs/stat.o fs/open.o fs/exec.o kernel/reboot.o 2>&1 | tee ../preflight.log
+          # Generate real kernel and SELinux headers through their normal Kbuild rules.
+          # A standalone drivers/kernelsu/ build does not generate these prerequisites.
+          {
+            make "${args[@]}" V=1 init/version.o
+            make "${args[@]}" V=1 security/selinux/avc.o
+            for header in include/generated/compile.h security/selinux/flask.h security/selinux/av_permissions.h; do
+              test -s "out/$header"
+              ls -l "out/$header"
+            done
+          } 2>&1 | tee ../bakasu-headers.log
+          # Build BakaSU separately before the full kernel.
+          make "${args[@]}" -j"$(nproc)" V=1 drivers/kernelsu/ 2>&1 | tee ../bakasu-preflight.log
+          test ! -e out/drivers/kernelsu/preinit/runner.elf
+          test ! -e out/drivers/kernelsu/preinit/blob.o
+          echo 'Preflight passed with BakaSU preinit disabled.'
+          make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee ../build.log
+          test -s out/arch/arm64/boot/Image
+          make "${args[@]}" -s kernelrelease | tee ../kernel-release.txt
+          grep -qx '4.14.180-IronKernel-V3' ../kernel-release.txt
+          sha256sum out/arch/arm64/boot/Image | tee ../sha256.txt
+          llvm-readelf -h out/vmlinux > ../kernel-elf.txt
+          llvm-nm out/vmlinux > ../kernel-symbols.txt
+          grep -E ' [Tt] (ksu_handle_execveat|ksu_handle_post_execveat|ksu_handle_sys_reboot)$' ../kernel-symbols.txt | tee ../bakasu-symbols.txt
+          for sym in ksu_handle_execveat ksu_handle_post_execveat ksu_handle_sys_reboot; do
+            grep -Eq " [Tt] ${sym}$" ../bakasu-symbols.txt
+          done
+          rm ../kernel-symbols.txt
+          ls -lh out/arch/arm64/boot/Image
+      - name: Collect diagnostics
+        if: always()
+        shell: bash
+        run: |
+          ccache -s > cache-stats.txt 2>&1 || true
+          for log in config.log prepare.log preflight.log bakasu-headers.log bakasu-preflight.log build.log; do
+            if [ -f "$log" ]; then
+              echo "=== $log ==="
+              grep -nE 'error:|fatal error:|undefined reference|unrecognized option|Error [12]|\*\*\*' "$log" || true
+            fi
+          done > errors.txt
+          cat errors.txt
+          cat cache-stats.txt
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ironfist-arrow-clang14-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-Kernel-V3-Battery-Image-NOT-FLASHABLE
+          path: |
+            source-commit.txt
+            bakasu-commit.txt
+            compiler.txt
+            compatibility.patch
+            b19-source.patch
+            b23-source.patch
+            b24-source.patch
+            iron-kernel-b25-gpu.patch
+            iron-v3-battery.patch
+            bakasu-compatibility.patch
+            bakasu-headers.log
+            bakasu-preflight.log
+            config.log
+            config-diff.txt
+            prepare.log
+            preflight.log
+            build.log
+            errors.txt
+            cache-stats.txt
+            kernel-release.txt
+            kernel-elf.txt
+            bakasu-symbols.txt
+            sha256.txt
+            kernel/out/.config
+            kernel/out/Module.symvers
+            kernel/out/arch/arm64/boot/Image
+            configs/iron-kernel-v3.config
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
