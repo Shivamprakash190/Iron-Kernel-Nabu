@@ -1,4 +1,4 @@
-name: Iron Kernel V2.1 Alpha 2
+name: Iron Kernel V2.1 Alpha 3
 on:
   push:
     branches: [v2.1-linux-6.18]
@@ -33,7 +33,11 @@ jobs:
           clang --version
           make O=out ARCH=arm64 LLVM=1 gki_defconfig
           scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/nabu_android.config
+          scripts/config --file out/.config -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES
           make O=out ARCH=arm64 LLVM=1 olddefconfig
+          if grep -Eq '^CONFIG_DEBUG_INFO_BTF(_MODULES)?=y' out/.config; then
+            echo 'BTF unexpectedly enabled'; exit 1
+          fi
           make O=out ARCH=arm64 LLVM=1 kernelrelease
       - name: Compile baseline
         working-directory: kernel
@@ -44,7 +48,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Iron-V2.1-Alpha2-NOT-FLASHABLE
+          name: Iron-V2.1-Alpha3-NOT-FLASHABLE
           path: |
             kernel/out/.config
             kernel/out/arch/arm64/boot/Image
