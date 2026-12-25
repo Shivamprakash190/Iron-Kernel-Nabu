@@ -1,0 +1,51 @@
+name: Iron Kernel V2.1 Alpha 1
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths: ['.github/workflows/iron-v21-alpha1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev dwarves device-tree-compiler rsync
+      - name: Fetch pinned source and compiler
+        run: |
+          git init kernel
+          git -C kernel remote add origin https://github.com/mytiantian001/android_kernel_xiaomi_sm8150_nabu-ack-6.18.git
+          git -C kernel fetch --depth=1 origin df0e162191c7e4d483f91b0f823210dd5960b9a1
+          git -C kernel checkout --detach FETCH_HEAD
+          git clone --depth=1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang
+          git -C clang sparse-checkout set clang-r596125
+          test -x clang/clang-r596125/bin/clang
+          echo "$PWD/clang/clang-r596125/bin" >> "$GITHUB_PATH"
+      - name: Configure Nabu baseline
+        working-directory: kernel
+        run: |
+          clang --version
+          make O=out ARCH=arm64 LLVM=1 gki_defconfig
+          scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/nabu_android.config
+          make O=out ARCH=arm64 LLVM=1 olddefconfig
+          make O=out ARCH=arm64 LLVM=1 kernelrelease
+      - name: Compile baseline
+        working-directory: kernel
+        run: |
+          set -o pipefail
+          make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image dtbs modules 2>&1 | tee build.log
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha1-NOT-FLASHABLE
+          path: |
+            kernel/out/.config
+            kernel/out/arch/arm64/boot/Image
+            kernel/out/arch/arm64/boot/dts/qcom/*nabu*.dtb
+            kernel/build.log
+          include-hidden-files: true
