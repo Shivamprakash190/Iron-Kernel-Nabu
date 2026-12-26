@@ -1,0 +1,279 @@
+name: Iron Kernel V4 VMAX Alpha 1
+on:
+  push:
+    branches: [v4-vmax]
+    paths: ['.github/workflows/iron-v4-vmax-alpha1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev libdw-dev dwarves device-tree-compiler rsync cmake pkg-config zlib1g-dev libzstd-dev kmod
+          test -f /usr/include/dwarf.h
+          test -f /usr/include/elfutils/libdw.h
+      - name: Fetch pinned source and compiler
+        run: |
+          git init kernel
+          git -C kernel remote add origin https://github.com/mytiantian001/android_kernel_xiaomi_sm8150_nabu-ack-6.18.git
+          git -C kernel fetch --depth=1 origin df0e162191c7e4d483f91b0f823210dd5960b9a1
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = df0e162191c7e4d483f91b0f823210dd5960b9a1
+          git init clang
+          git -C clang remote add origin https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
+          git -C clang sparse-checkout init --cone
+          git -C clang sparse-checkout set clang-r596125
+          git -C clang fetch --depth=1 --filter=blob:none origin b160de1dcc166a9502a69b68b89987319ba12b44
+          git -C clang checkout --detach FETCH_HEAD
+          test "$(git -C clang rev-parse HEAD)" = b160de1dcc166a9502a69b68b89987319ba12b44
+          test -x clang/clang-r596125/bin/clang
+          echo "$PWD/clang/clang-r596125/bin" >> "$GITHUB_PATH"
+      - name: Build pinned pahole 1.30
+        run: |
+          set -euo pipefail
+          git init dwarves
+          git -C dwarves remote add origin https://github.com/acmel/dwarves.git
+          git -C dwarves fetch --depth=1 origin 52e071dbb1b6886471bf2c90eab95de89c5b3e0d
+          git -C dwarves checkout --detach FETCH_HEAD
+          test "$(git -C dwarves rev-parse HEAD)" = 52e071dbb1b6886471bf2c90eab95de89c5b3e0d
+          git -C dwarves submodule update --init --recursive --depth=1
+          cmake -S dwarves -B dwarves/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLIBBPF_EMBEDDED=ON -DGIT_SUBMODULE=OFF
+          cmake --build dwarves/build --target pahole --parallel "$(nproc)"
+          dwarves/build/pahole --version | grep -Fx v1.30
+          echo "$PWD/dwarves/build" >> "$GITHUB_PATH"
+      - name: Configure Nabu baseline
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          clang --version
+          pahole --version | grep -Fx v1.30
+          make O=out ARCH=arm64 LLVM=1 gki_defconfig
+          scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/nabu_android.config
+          scripts/config --file out/.config -e DEBUG_INFO_BTF -e DEBUG_INFO_BTF_MODULES
+          make O=out ARCH=arm64 LLVM=1 olddefconfig
+          for symbol in DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES MODULES MODVERSIONS MODULE_SIG MODULE_SIG_ALL ANDROID_BINDER_IPC ANDROID_BINDERFS BPF_SYSCALL SECURITY_SELINUX SCSI_UFS_QCOM DRM_MSM DRM_PANEL_NOVATEK_NT36523 CPU_IDLE CPU_FREQ_GOV_SCHEDUTIL ZRAM ZRAM_DEF_COMP_LZ4 THERMAL BATTERY_QCOM_FG CHARGER_QCOM_SMB2; do
+            grep -Fx "CONFIG_${symbol}=y" out/.config
+          done
+          grep -Fx 'CONFIG_TOUCHSCREEN_NT36523_SPI=m' out/.config
+          grep -Fx 'CONFIG_PAHOLE_VERSION=130' out/.config
+          if grep -Eq '^CONFIG_KSU=[ym]
+        working-directory: kernel
+        run: |
+          set -o pipefail
+          make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image dtbs modules 2>&1 | tee build.log
+      - name: Validate compiled Nabu outputs
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          mkdir -p validation
+          python3 - <<'PY' | tee validation/image.txt
+          from pathlib import Path
+          import struct
+          p = Path("out/arch/arm64/boot/Image")
+          with p.open("rb") as f:
+              h = f.read(64)
+          assert len(h) == 64 and struct.unpack_from("<I", h, 0x38)[0] == 0x644D5241, "Invalid ARM64 Image magic: " + h[56:60].hex()
+          print("ARM64 Image header valid; bytes:", p.stat().st_size)
+          PY
+          find out/arch/arm64/boot/dts -type f -iname '*nabu*.dtb' -print > validation/dtbs.txt
+          test -s validation/dtbs.txt
+          while IFS= read -r dtb; do
+            echo "$dtb"
+            fdtget -t s "$dtb" / compatible
+            dtc -I dtb -O dts "$dtb" > "validation/$(basename "$dtb").dts"
+          done < validation/dtbs.txt | tee validation/compatible.txt
+          grep -qw 'xiaomi,nabu' validation/compatible.txt
+          grep -F 'novatek,pen-support;' validation/sm8150-xiaomi-nabu.dtb.dts
+          grep -F 'novatek,wgp-stylus;' validation/sm8150-xiaomi-nabu.dtb.dts
+          grep -E '^CONFIG_(ANDROID|ANDROID_BINDER_IPC|ANDROID_BINDERFS|MODULES|MODVERSIONS|DRM|DRM_MSM|INPUT|USB|MMC|SCSI|BLK_DEV_INITRD|EXT4_FS|F2FS_FS|SECURITY_SELINUX|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|ZRAM|ZRAM_DEF_COMP_LZ4|CPU_IDLE|CPU_FREQ_GOV_SCHEDUTIL|THERMAL|TOUCHSCREEN_NT36523_SPI)=' out/.config > validation/android-config.txt
+          find out -type f -name '*.ko' | sort > validation/modules.txt
+          test -s validation/modules.txt
+          make -s O=out ARCH=arm64 LLVM=1 kernelrelease > validation/kernelrelease.txt
+          sha256sum out/arch/arm64/boot/Image > validation/sha256.txt
+          llvm-readelf -SW out/vmlinux > validation/vmlinux-sections.txt
+          grep -E '[[:space:]]\.BTF[[:space:]]' validation/vmlinux-sections.txt
+          llvm-readelf -SW out/drivers/input/touchscreen/nt36523/nt36523_ts.ko > validation/touch-module-sections.txt
+          grep -E '[[:space:]]\.BTF[[:space:]]' validation/touch-module-sections.txt
+          grep -F 'out/drivers/input/touchscreen/nt36523/nt36523_ts.ko' validation/modules.txt
+          grep -F 'out/drivers/net/wireless/ath/ath10k/ath10k_snoc.ko' validation/modules.txt
+          grep -F 'out/drivers/bluetooth/hci_uart.ko' validation/modules.txt
+          grep -F 'out/drivers/power/supply/idtp9418.ko' validation/modules.txt
+          grep -F 'out/sound/soc/qcom/snd-soc-sm8150.ko' validation/modules.txt
+          git rev-parse HEAD > validation/source-commit.txt
+          clang --version > validation/compiler.txt
+          git -C ../clang rev-parse HEAD >> validation/compiler.txt
+          grep -F 'firmware-name =' validation/sm8150-xiaomi-nabu.dtb.dts > validation/dtb-firmware.txt
+          pahole --version > validation/pahole.txt
+          git -C ../dwarves rev-parse HEAD >> validation/pahole.txt
+          git -C ../dwarves submodule status --recursive >> validation/pahole.txt
+      - name: Stage matching signed kernel modules (diagnostic only)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          release="$(cat validation/kernelrelease.txt)"
+          test -n "$release"
+          make O=out ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$PWD/stage" INSTALL_MOD_STRIP=1 modules_install
+          root="stage/lib/modules/$release"
+          test -d "$root"
+          rm -f "$root/build" "$root/source"
+          depmod -b "$PWD/stage" "$release"
+          depmod -e -F "$PWD/out/System.map" -b "$PWD/stage" "$release" > validation/depmod.txt 2>&1
+          test -s "$root/modules.dep"
+          find "$root" -type f -name '*.ko' | sort > validation/installed-modules.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          import hashlib
+          release = Path("validation/kernelrelease.txt").read_text().strip()
+          root = Path("stage/lib/modules") / release
+          compiled = {str(Path(p).relative_to("out")) for p in Path("validation/modules.txt").read_text().splitlines()}
+          installed = {str(p.relative_to(root / "kernel")): p for p in (root / "kernel").rglob("*.ko")}
+          assert compiled and compiled == set(installed), f"Module mismatch: missing {sorted(compiled-set(installed))}, extra {sorted(set(installed)-compiled)}"
+          with Path("validation/module-manifest.tsv").open("w") as report:
+              report.write("path\tsha256\tvermagic\tfirmware\n")
+              for name, file in sorted(installed.items()):
+                  vermagic = subprocess.check_output(["modinfo", "-F", "vermagic", str(file)], text=True).strip()
+                  assert vermagic.split()[0] == release, f"Wrong module release: {file}: {vermagic}"
+                  signer = subprocess.check_output(["modinfo", "-F", "signer", str(file)], text=True).strip()
+                  assert signer, f"Unsigned module: {file}"
+                  firmware = subprocess.check_output(["modinfo", "-F", "firmware", str(file)], text=True).splitlines()
+                  report.write(f"{name}\t{hashlib.sha256(file.read_bytes()).hexdigest()}\t{vermagic}\t{','.join(firmware)}\n")
+          print(f"Verified {len(installed)} matching signed modules for {release}")
+          PY
+          tar -C stage -czf validation/nabu-modules-NOT-FLASHABLE.tar.gz lib/modules
+          sha256sum validation/nabu-modules-NOT-FLASHABLE.tar.gz >> validation/sha256.txt
+          printf '%s\n' 'Diagnostics only; V4 VMAX Alpha 1; no boot.img, installer or ROM compatibility claim. Existing ArrowOS vendor and charging safety gates remain open.' > validation/NOT-FLASHABLE.txt
+          if grep -Ei 'unknown symbol|unresolved symbol' validation/depmod.txt; then
+            echo 'Unresolved module dependencies; integration gate failed'
+            exit 1
+          fi
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V4-VMAX-Alpha1-NOT-FLASHABLE
+          path: |
+            kernel/out/.config
+            kernel/out/arch/arm64/boot/Image
+            kernel/out/Module.symvers
+            kernel/out/System.map
+            kernel/out/arch/arm64/boot/dts/qcom/*nabu*.dtb
+            kernel/build.log
+            kernel/validation/
+          include-hidden-files: true
+ out/.config; then
+            echo 'Unexpected root integration in clean Alpha 1 baseline'
+            exit 1
+          fi
+          test "$(make -s O=out ARCH=arm64 LLVM=1 kernelversion)" = 6.18.39
+          make -s O=out ARCH=arm64 LLVM=1 kernelrelease
+      - name: Compile baseline
+        working-directory: kernel
+        run: |
+          set -o pipefail
+          make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image dtbs modules 2>&1 | tee build.log
+      - name: Validate compiled Nabu outputs
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          mkdir -p validation
+          python3 - <<'PY' | tee validation/image.txt
+          from pathlib import Path
+          import struct
+          p = Path("out/arch/arm64/boot/Image")
+          with p.open("rb") as f:
+              h = f.read(64)
+          assert len(h) == 64 and struct.unpack_from("<I", h, 0x38)[0] == 0x644D5241, "Invalid ARM64 Image magic: " + h[56:60].hex()
+          print("ARM64 Image header valid; bytes:", p.stat().st_size)
+          PY
+          find out/arch/arm64/boot/dts -type f -iname '*nabu*.dtb' -print > validation/dtbs.txt
+          test -s validation/dtbs.txt
+          while IFS= read -r dtb; do
+            echo "$dtb"
+            fdtget -t s "$dtb" / compatible
+            dtc -I dtb -O dts "$dtb" > "validation/$(basename "$dtb").dts"
+          done < validation/dtbs.txt | tee validation/compatible.txt
+          grep -qw 'xiaomi,nabu' validation/compatible.txt
+          grep -F 'novatek,pen-support;' validation/sm8150-xiaomi-nabu.dtb.dts
+          grep -F 'novatek,wgp-stylus;' validation/sm8150-xiaomi-nabu.dtb.dts
+          grep -E '^CONFIG_(ANDROID|ANDROID_BINDER_IPC|ANDROID_BINDERFS|MODULES|MODVERSIONS|DRM|DRM_MSM|INPUT|USB|MMC|SCSI|BLK_DEV_INITRD|EXT4_FS|F2FS_FS|SECURITY_SELINUX|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|ZRAM|ZRAM_DEF_COMP_LZ4|CPU_IDLE|CPU_FREQ_GOV_SCHEDUTIL|THERMAL|TOUCHSCREEN_NT36523_SPI)=' out/.config > validation/android-config.txt
+          find out -type f -name '*.ko' | sort > validation/modules.txt
+          test -s validation/modules.txt
+          make -s O=out ARCH=arm64 LLVM=1 kernelrelease > validation/kernelrelease.txt
+          sha256sum out/arch/arm64/boot/Image > validation/sha256.txt
+          llvm-readelf -SW out/vmlinux > validation/vmlinux-sections.txt
+          grep -E '[[:space:]]\.BTF[[:space:]]' validation/vmlinux-sections.txt
+          llvm-readelf -SW out/drivers/input/touchscreen/nt36523/nt36523_ts.ko > validation/touch-module-sections.txt
+          grep -E '[[:space:]]\.BTF[[:space:]]' validation/touch-module-sections.txt
+          grep -F 'out/drivers/input/touchscreen/nt36523/nt36523_ts.ko' validation/modules.txt
+          grep -F 'out/drivers/net/wireless/ath/ath10k/ath10k_snoc.ko' validation/modules.txt
+          grep -F 'out/drivers/bluetooth/hci_uart.ko' validation/modules.txt
+          grep -F 'out/drivers/power/supply/idtp9418.ko' validation/modules.txt
+          grep -F 'out/sound/soc/qcom/snd-soc-sm8150.ko' validation/modules.txt
+          git rev-parse HEAD > validation/source-commit.txt
+          clang --version > validation/compiler.txt
+          git -C ../clang rev-parse HEAD >> validation/compiler.txt
+          grep -F 'firmware-name =' validation/sm8150-xiaomi-nabu.dtb.dts > validation/dtb-firmware.txt
+          pahole --version > validation/pahole.txt
+          git -C ../dwarves rev-parse HEAD >> validation/pahole.txt
+          git -C ../dwarves submodule status --recursive >> validation/pahole.txt
+      - name: Stage matching signed kernel modules (diagnostic only)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          release="$(cat validation/kernelrelease.txt)"
+          test -n "$release"
+          make O=out ARCH=arm64 LLVM=1 INSTALL_MOD_PATH="$PWD/stage" INSTALL_MOD_STRIP=1 modules_install
+          root="stage/lib/modules/$release"
+          test -d "$root"
+          rm -f "$root/build" "$root/source"
+          depmod -b "$PWD/stage" "$release"
+          depmod -e -F "$PWD/out/System.map" -b "$PWD/stage" "$release" > validation/depmod.txt 2>&1
+          test -s "$root/modules.dep"
+          find "$root" -type f -name '*.ko' | sort > validation/installed-modules.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          import hashlib
+          release = Path("validation/kernelrelease.txt").read_text().strip()
+          root = Path("stage/lib/modules") / release
+          compiled = {str(Path(p).relative_to("out")) for p in Path("validation/modules.txt").read_text().splitlines()}
+          installed = {str(p.relative_to(root / "kernel")): p for p in (root / "kernel").rglob("*.ko")}
+          assert compiled and compiled == set(installed), f"Module mismatch: missing {sorted(compiled-set(installed))}, extra {sorted(set(installed)-compiled)}"
+          with Path("validation/module-manifest.tsv").open("w") as report:
+              report.write("path\tsha256\tvermagic\tfirmware\n")
+              for name, file in sorted(installed.items()):
+                  vermagic = subprocess.check_output(["modinfo", "-F", "vermagic", str(file)], text=True).strip()
+                  assert vermagic.split()[0] == release, f"Wrong module release: {file}: {vermagic}"
+                  signer = subprocess.check_output(["modinfo", "-F", "signer", str(file)], text=True).strip()
+                  assert signer, f"Unsigned module: {file}"
+                  firmware = subprocess.check_output(["modinfo", "-F", "firmware", str(file)], text=True).splitlines()
+                  report.write(f"{name}\t{hashlib.sha256(file.read_bytes()).hexdigest()}\t{vermagic}\t{','.join(firmware)}\n")
+          print(f"Verified {len(installed)} matching signed modules for {release}")
+          PY
+          tar -C stage -czf validation/nabu-modules-NOT-FLASHABLE.tar.gz lib/modules
+          sha256sum validation/nabu-modules-NOT-FLASHABLE.tar.gz >> validation/sha256.txt
+          printf '%s\n' 'Diagnostics only; no boot.img, installer or ROM compatibility claim.' > validation/NOT-FLASHABLE.txt
+          if grep -Ei 'unknown symbol|unresolved symbol' validation/depmod.txt; then
+            echo 'Unresolved module dependencies; integration gate failed'
+            exit 1
+          fi
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V4-VMAX-Alpha1-NOT-FLASHABLE
+          path: |
+            kernel/out/.config
+            kernel/out/arch/arm64/boot/Image
+            kernel/out/Module.symvers
+            kernel/out/System.map
+            kernel/out/arch/arm64/boot/dts/qcom/*nabu*.dtb
+            kernel/build.log
+            kernel/validation/
+          include-hidden-files: true
