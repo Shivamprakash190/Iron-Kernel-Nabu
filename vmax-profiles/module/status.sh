@@ -6,7 +6,7 @@ if [ "${1:-}" = "--test-mode" ]; then
     STATE="$IRON_TEST_ROOT/state"
 else
     [ "$(id -u)" = 0 ] || { printf '%s\n' 'Root required to read private VMAX status.'; exit 1; }
-    [ "$(uname -r)" = "4.14.180-Iron-VMAX-V4-A2" ] || { printf '%s\n' 'Unsupported kernel.'; exit 1; }
+    [ "$(uname -r)" = "4.14.180-VMAX-V4-A3" ] || { printf '%s\n' 'Unsupported kernel.'; exit 1; }
     if [ "$(getprop ro.product.device)" != nabu ] && [ "$(getprop ro.product.vendor.device)" != nabu ]; then
         printf '%s\n' 'Unsupported device.'; exit 1
     fi

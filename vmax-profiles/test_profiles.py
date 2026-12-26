@@ -68,12 +68,13 @@ with tempfile.TemporaryDirectory(prefix='vmax-test-') as root:
     print('PASS: gaming cleanup, normal passthrough, saver entry/follow, visible apps, active roles, third-party scope, unknown-state refusal, zero hardware writes')
 
 # Exact candidate binding: no stale A1 target or wildcard kernel acceptance.
-release='4.14.180-Iron-VMAX-V4-A2'
-for filename in ('daemon.sh','customize.sh'):
+release='4.14.180-VMAX-V4-A3'
+for filename in ('daemon.sh','customize.sh','status.sh'):
     content=(module/filename).read_text()
     assert '[ "$(uname -r)" = "'+release+'" ]' in content, filename
     assert '4.14.180-Iron-VMAX-V4-A1' not in content, filename
-print('PASS: both install and runtime gates target exact Alpha 2 release')
+    assert '4.14.180-Iron-VMAX-V4-A2' not in content, filename
+print('PASS: install, runtime and status gates target exact Alpha 3 release')
 
 # Run the independently mocked, read-only status feature checks.
 import sys

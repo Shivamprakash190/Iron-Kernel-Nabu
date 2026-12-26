@@ -12,8 +12,8 @@ Public name: VMAX. Preserve V1 and V2.1. This ledger distinguishes **native opti
 | LZ4 ZRAM default | [Iron V1 B24](https://github.com/Shivamprakash190/Iron-Kernel-Nabu/releases/tag/vB24-beta) | Restore own V1 source change in drivers/block/zram/zram_drv.c | A3 compiled; runtime unverified |
 | Touch range + signed result fixes | Iron V1 B24 workflow/source | Restore two existing V1 correctness changes in nt36xxx.c; no input tuning | A3 compiled; runtime unverified |
 | BakaSU | [BakaSU pinned code](https://github.com/Baka-SU/BakaSU/tree/4ccbfff022d30158990098e915066f10dc273534) | Existing A2 integration, no forced permissive/SUSFS | Compiled A2 and A3; root runtime unverified |
-| Auto app profiles | Iron V1.3 module | VMAX userspace companion; no hardware tuning | A2 mock CI passed; A3 release binding pending |
-| Health monitor | Original VMAX feature | Read-only userspace snapshot | A2 mock CI passed |
+| Auto app profiles | Iron V1.3 module | VMAX userspace companion; no hardware tuning | A2 mock CI passed; A3 exact release binding updated, CI pending |
+| Health monitor | Original VMAX feature | Read-only userspace snapshot | A2 mock CI passed; A3 gate updated, CI pending |
 | ZRAM dedup | [Dark-Matter7232](https://github.com/Dark-Matter7232/kernel_msm-4.14-nabu/blob/32ce2dd6ef8d0bb1b8c7cca939bc508cc2a7ac45/arch/arm64/configs/nabu_defconfig) | ArrowOS native candidate; overhead needs measurement | Evaluation only |
 | MGLRU | [utziacre](https://github.com/utziacre/android_kernel_xiaomi_nabu/blob/fb30f0c23c13eed6e3700cb0156ad4e43fd7e843/arch/arm64/configs/nabu_defconfig), [hhsbjbsj](https://github.com/hhsbjbsj/android_kernel_xiaomi_nabu_sukisu/blob/a7827a5ab0fc054e815e5defe5c2e88a8e938ff9/arch/arm64/configs/nabu_defconfig), [q2wip](https://github.com/q2wip/kernel_xiaomi_nabu_ack73/blob/83338b47490ed1bbc37e0772dd4c2f5f4fc7d2fa/arch/arm64/configs/gki_defconfig) | Exact compatible backport series needed | Evaluation only |
 | F2FS compression | [Dark-Matter7232](https://github.com/Dark-Matter7232/kernel_msm-4.14-nabu/blob/32ce2dd6ef8d0bb1b8c7cca939bc508cc2a7ac45/arch/arm64/configs/nabu_defconfig), [q2wip](https://github.com/q2wip/kernel_xiaomi_nabu_ack73/blob/83338b47490ed1bbc37e0772dd4c2f5f4fc7d2fa/arch/arm64/configs/gki_defconfig) | Native capability evaluation, no userdata changes | Evaluation only |
@@ -40,3 +40,6 @@ For each imported external patch, add original author, exact source URL and comm
 
 ## Alpha 3 compilation evidence — 2026-12-27 IST
 [Run 51988264895](https://github.com/Shivamprakash190/Iron-Kernel-Nabu/actions/runs/51988264895) succeeded at de479f85760d3ea6977709e6c6abf9599b8507ac. All listed steps passed, including exact config drift gate and diagnostic upload. Artifact 17928685502, 16286716 bytes (archive), digest sha256:55ce14d6461408bf781ce32c9c5f4c6f6bb26181b260848ef3b1e85d83531f17. NOT FLASHABLE. No runtime or performance claim. A2 hardware compilation audit run 51985686880 also succeeded; not proof of vendor ABI compatibility.
+
+## Alpha 3 independent audit
+Run 52007497927 succeeded. A3 Image 39614976 bytes, SHA256 `6d159efe4fcc55fecba498b40cd7d9ecaf8f85f77e530240514ca4b096b98a8f`. Configuration drift and linked BakaSU symbols verified; reference AVB extent 64368640 bytes vs candidate estimated payload end 66465792 bytes. Old signed extent cannot be reused. No repack or approval for flashing. The V1.3-derived companion is now bound to exact `4.14.180-VMAX-V4-A3` for install, daemon and read-only status gates. No new hardware writes or third-party patches. Offline tests pending.

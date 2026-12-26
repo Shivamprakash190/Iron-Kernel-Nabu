@@ -17,6 +17,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Preserve the original A2 companion tests after the A3 migration.
+          ref: 73281525573ac229389ba4774098e901bad80376
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
