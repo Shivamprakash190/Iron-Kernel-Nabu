@@ -36,7 +36,7 @@ jobs:
           cat "$NDK/source.properties" | tee alpha19-reports/ndk.txt
           "$TOOL/aarch64-linux-android30-clang" --version | tee -a alpha19-reports/ndk.txt
           echo "NDK_TOOL=$TOOL" >> "$GITHUB_ENV"
-          mkdir -p "$PWD/empty-pkgconfig"
+          mkdir -p "$PWD/android-deps/lib/pkgconfig"
           cat > android-aarch64.ini <<EOF
           [binaries]
           c = '$TOOL/aarch64-linux-android30-clang'
@@ -48,7 +48,7 @@ jobs:
           pkg-config = 'pkg-config'
           [properties]
           needs_exe_wrapper = true
-          pkg_config_libdir = ['$PWD/empty-pkgconfig']
+          pkg_config_libdir = ['$PWD/android-deps/lib/pkgconfig']
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
@@ -64,6 +64,25 @@ jobs:
           tar -xf mesa.tar.xz
           test -f mesa-25.0.7/meson.build
           ls -la mesa-25.0.7/subprojects | tee alpha19-reports/subprojects.txt
+      - name: Cross build pinned libdrm 2.4.123 for Android ARM64
+        run: |
+          set -euo pipefail
+          source .venv/bin/activate
+          curl -fL --retry 3 --max-time 120 https://dri.freedesktop.org/libdrm/libdrm-2.4.123.tar.xz -o libdrm.tar.xz
+          echo 'a2b98567a149a74b0f50e91e825f9c0315d86e7be9b74394dae8b298caadb79e  libdrm.tar.xz' | sha256sum -c - | tee alpha19-reports/libdrm-source-check.txt
+          tar -xf libdrm.tar.xz
+          meson setup libdrm-build libdrm-2.4.123 --cross-file android-aarch64.ini \
+            --prefix="$PWD/android-deps" --libdir=lib --buildtype=release \
+            --auto-features=disabled -Dfreedreno=enabled -Dfreedreno-kgsl=false \
+            -Dtests=false -Dinstall-test-programs=false -Dudev=false \
+            2>&1 | tee alpha19-reports/libdrm-configure.log
+          meson compile -C libdrm-build -j 4 2>&1 | tee alpha19-reports/libdrm-compile.log
+          meson install -C libdrm-build 2>&1 | tee alpha19-reports/libdrm-install.log
+          PKG_CONFIG_PATH='' PKG_CONFIG_LIBDIR="$PWD/android-deps/lib/pkgconfig" pkg-config --modversion libdrm | tee alpha19-reports/libdrm-version.txt
+          grep -Fx '2.4.123' alpha19-reports/libdrm-version.txt
+          "$NDK_TOOL/llvm-readelf" -h -d "$PWD/android-deps/lib/libdrm.so" | tee alpha19-reports/libdrm-elf.txt
+          grep -F AArch64 alpha19-reports/libdrm-elf.txt
+          grep -F ELF64 alpha19-reports/libdrm-elf.txt
       - name: Cross configure Android 13 Turnip DRM backend only
         run: |
           set -euo pipefail
@@ -72,7 +91,7 @@ jobs:
             -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=33 \
             -Dandroid-stub=true -Dandroid-libbacktrace=disabled -Degl=disabled \
             -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm \
-            -Dllvm=disabled --force-fallback-for=libdrm \
+            -Dllvm=disabled \
             2>&1 | tee alpha19-reports/configure.log
           meson configure mesa-build > alpha19-reports/meson-options.txt
       - name: Verify strict narrowing checks and effective compile flags
