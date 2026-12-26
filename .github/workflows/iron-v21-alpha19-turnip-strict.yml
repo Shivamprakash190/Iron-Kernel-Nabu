@@ -1,0 +1,139 @@
+name: Iron Kernel V2.1 Alpha 19 Android Turnip strict baseline
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha19-turnip-strict.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  turnip-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies and create reports directory
+        run: |
+          set -euo pipefail
+          mkdir -p alpha19-reports
+          printf '%s\n' 'BUILD EXPERIMENT ONLY. No Android ROM, installation package or device test. NOT FLASHABLE.' > alpha19-reports/NOT-FLASHABLE.txt
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config bison flex glslang-tools python3-venv git xz-utils curl
+          python3 -m venv .venv
+          .venv/bin/pip install meson==1.9.1 mako==1.3.10 packaging==25.0 pyyaml==6.0.2 ply==3.11
+      - name: Select pinned Android NDK toolchain
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK="$SDK/ndk/27.2.12479018"
+          if [ ! -d "$NDK/toolchains/llvm/prebuilt/linux-x86_64" ]; then
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+          fi
+          TOOL="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "$TOOL/aarch64-linux-android30-clang"
+          cat "$NDK/source.properties" | tee alpha19-reports/ndk.txt
+          "$TOOL/aarch64-linux-android30-clang" --version | tee -a alpha19-reports/ndk.txt
+          echo "NDK_TOOL=$TOOL" >> "$GITHUB_ENV"
+          mkdir -p "$PWD/empty-pkgconfig"
+          cat > android-aarch64.ini <<EOF
+          [binaries]
+          c = '$TOOL/aarch64-linux-android30-clang'
+          cpp = ['$TOOL/aarch64-linux-android30-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++', '-Werror=c++11-narrowing']
+          ar = '$TOOL/llvm-ar'
+          strip = '$TOOL/llvm-strip'
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          pkg-config = 'pkg-config'
+          [properties]
+          needs_exe_wrapper = true
+          pkg_config_libdir = ['$PWD/empty-pkgconfig']
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+      - name: Fetch and checksum stable Mesa 25.0.7 release source
+        run: |
+          set -euo pipefail
+          curl -fL --retry 2 --max-time 180 https://archive.mesa3d.org/mesa-25.0.7.tar.xz -o mesa.tar.xz || \
+            curl -fL --retry 2 --max-time 180 https://archive.mesa3d.org/older-versions/25.x/mesa-25.0.7.tar.xz -o mesa.tar.xz
+          echo '592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6  mesa.tar.xz' | sha256sum -c - | tee alpha19-reports/source-check.txt
+          tar -xf mesa.tar.xz
+          test -f mesa-25.0.7/meson.build
+      - name: Cross configure Android 13 Turnip DRM backend only
+        run: |
+          set -euo pipefail
+          source .venv/bin/activate
+          meson setup mesa-build mesa-25.0.7 --cross-file android-aarch64.ini \
+            -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=33 \
+            -Dandroid-stub=true -Dandroid-libbacktrace=disabled -Degl=disabled \
+            -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm \
+            -Dllvm=disabled -Dallow-fallback-for=libdrm \
+            2>&1 | tee alpha19-reports/configure.log
+          meson configure mesa-build > alpha19-reports/meson-options.txt
+      - name: Verify strict narrowing checks and effective compile flags
+        run: |
+          set -euo pipefail
+          printf '%s\n' 'struct X { unsigned int u; }; X f(int i) { return {i}; }' > strict-probe.cc
+          if "$NDK_TOOL/aarch64-linux-android30-clang++" -std=c++17 -Werror=c++11-narrowing -fsyntax-only strict-probe.cc > alpha19-reports/strict-probe.txt 2>&1; then
+            echo 'ERROR: expected narrowing rejection'; exit 1
+          fi
+          grep -E 'error:.*narrow' alpha19-reports/strict-probe.txt
+          python3 - <<'PY'
+          import json, shlex
+          from pathlib import Path
+          entries = json.loads(Path('mesa-build/compile_commands.json').read_text())
+          def arguments(e):
+              return e.get('arguments') or shlex.split(e['command'])
+          cpp = [e for e in entries if e['file'].endswith(('.cc','.cpp','.cxx','.C')) and any(x.endswith('/aarch64-linux-android30-clang++') for x in arguments(e))]
+          assert cpp, 'No Android target C++ compile commands'
+          forbidden = {'-Wno-narrowing','-Wno-c++11-narrowing','-Wno-error=narrowing','-Wno-error=c++11-narrowing','-w'}
+          for e in cpp:
+              flags = arguments(e)
+              bad = forbidden.intersection(flags)
+              if bad or '-Werror=c++11-narrowing' not in flags:
+                  raise SystemExit(f"Strict flag mismatch: {e['file']}: {bad}")
+          Path('alpha19-reports/strict-flags.txt').write_text(f'Strict C++ compile commands checked: {len(cpp)}\n')
+          print(f'Strict C++ compile commands checked: {len(cpp)}')
+          PY
+      - name: Strict compile and link without installation
+        run: |
+          set -euo pipefail
+          source .venv/bin/activate
+          meson compile -C mesa-build -j 4 2>&1 | tee alpha19-reports/compile.log
+          SO=$(find mesa-build -type f -name 'libvulkan_freedreno.so' -print -quit)
+          test -n "$SO"
+          "$NDK_TOOL/llvm-readelf" -h -d "$SO" | tee alpha19-reports/turnip-elf.txt
+          grep -F AArch64 alpha19-reports/turnip-elf.txt
+          grep -F ELF64 alpha19-reports/turnip-elf.txt
+          if grep -E '(warning|error):.*narrow' alpha19-reports/compile.log; then
+            echo 'ERROR: narrowing diagnostic remains'; exit 1
+          fi
+          "$NDK_TOOL/llvm-readelf" --dyn-syms --wide "$SO" > alpha19-reports/turnip-dynsyms.txt
+          sha256sum "$SO" | tee alpha19-reports/turnip-sha256.txt
+          stat --printf='bytes=%s\n' "$SO" | tee alpha19-reports/turnip-size.txt
+          printf '%s\n' 'STRICT_NARROWING_LINK_PASS: Android ARM64 Vulkan baseline linked with strict narrowing checks and no narrowing diagnostics; no release or runtime validation.' > alpha19-reports/status.txt
+      - name: Inventory narrowing and other compiler diagnostics
+        if: always()
+        run: |
+          mkdir -p alpha19-reports
+          if [ -f alpha19-reports/compile.log ]; then
+            grep -E 'warning:.*narrow|error:.*narrow' alpha19-reports/compile.log | sort -u > alpha19-reports/narrowing-inventory.txt || true
+            wc -l alpha19-reports/narrowing-inventory.txt
+          fi
+      - name: Save diagnostic reports and configuration logs only
+        if: always()
+        run: |
+          mkdir -p alpha19-reports
+          if [ -f mesa-build/meson-logs/meson-log.txt ]; then cp mesa-build/meson-logs/meson-log.txt alpha19-reports/meson-log.txt; fi
+          if [ ! -f alpha19-reports/status.txt ]; then printf '%s\n' 'BUILD_NOT_VERIFIED: inspect job logs. NOT FLASHABLE.' > alpha19-reports/status.txt; fi
+      - name: Upload reports only, never driver binaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha19-ANDROID-TURNIP-STRICT-NOT-FLASHABLE
+          path: alpha19-reports/
+          if-no-files-found: warn
