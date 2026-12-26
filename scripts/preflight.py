@@ -70,6 +70,8 @@ def fmt_probe(cache):
 def audit(cache):
     board = read(cache / "board.mk")
     device = read(cache / "device.mk")
+    vayu_board = read(cache / "vayu-board.mk")
+    vayu_common = read(cache / "vayu-common-board.mk")
     q_sdk = assignment(read(cache / "q-version.mk"), "PLATFORM_SDK_VERSION")
     target_vndk = assignment(device, "PRODUCT_TARGET_VNDK_VERSION")
     shipping = assignment(device, "PRODUCT_SHIPPING_API_LEVEL")
@@ -99,6 +101,16 @@ def audit(cache):
                                 "nabu_versions": sorted(vendor_hal[name])})
     kernel = read(cache / "kernel.mk")
     version = ".".join(str(assignment(kernel, k)) for k in ("VERSION", "PATCHLEVEL", "SUBLEVEL"))
+    vayu_reference = {
+        "same_sm8150_common": "device/xiaomi/sm8150-common/BoardConfigCommon.mk" in board and
+                              "device/xiaomi/sm8150-common/BoardConfigCommon.mk" in vayu_board and
+                              "TARGET_BOARD_PLATFORM := msmnile" in vayu_common,
+        "nabu_keeps_own_vendor": "vendor/xiaomi/nabu/BoardConfigVendor.mk" in board and
+                                 "vendor/xiaomi/vayu/BoardConfigVendor.mk" not in board,
+        "vayu_asserts_vayu_bhima": "TARGET_OTA_ASSERT_DEVICE := vayu,bhima" in vayu_board,
+        "vayu_vendor_copy_allowed": False,
+        "note": "Vayu is a reference for SM8150/common kernel work only; Nabu display, touch, camera, battery, DT and vendor blobs remain device-specific."
+    }
     blockers = []
     if target_vndk > q_sdk:
         blockers.append("Android 11 vendor VNDK is newer than the target Android 10 framework; assess native dependencies and compatibility shims.")
@@ -113,7 +125,8 @@ def audit(cache):
             "reference": {"vendor_vndk": target_vndk, "shipping_api": shipping,
                           "fcm_level": vendor_level, "q_fcm_level": q_level,
                           "boot_header": header, "kernel_version": version},
-            "hidl_major_version_differences": major_diffs, "blockers": blockers,
+            "hidl_major_version_differences": major_diffs, "vayu_reference": vayu_reference,
+            "blockers": blockers,
             "host_probe": fmt_probe(cache), "rom_compiled": False, "device_tested": False}
 
 def main():
