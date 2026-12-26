@@ -19,6 +19,7 @@ jobs:
       - name: Audit Android Q vendor/framework compatibility
         if: always()
         run: python3 scripts/vendor_compat_audit.py --cache "${{ runner.temp }}/ironos-reference" --output reports/vendor-compat-audit.json
+      - name: Report host-only audits (no ROM or flashable images)
         if: always()
         uses: actions/upload-artifact@v4
         with:
