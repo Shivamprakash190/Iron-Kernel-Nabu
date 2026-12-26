@@ -1,0 +1,76 @@
+name: Iron Kernel V2.1 Alpha 12 boot envelope and virtual boot
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha12-virtual-boot.yml'
+      - 'tools/nabu_alpha12_boot_envelope.py'
+      - 'tools/nabu_alpha12_qemu.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  alpha12-host-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact Alpha 9 rooted kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha9-BakaSU-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51880147793
+          path: alpha9
+      - name: Download Alpha 7 device-tree selector probe
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha7-DT-PROBE-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51878784251
+          path: alpha7
+      - name: Download Alpha 11 isolated diagnostic ramdisk
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha11-TOUCH-RAMDISK-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51885091142
+          path: alpha11
+      - name: Install host boot and VM tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler qemu-system-arm
+          qemu-system-aarch64 --version
+          command -v fdtput
+          command -v fdtoverlay
+      - name: Fetch exact AOSP-derived boot image tools
+        run: |
+          set -euo pipefail
+          git init mkbootimg
+          git -C mkbootimg remote add origin https://github.com/LineageOS/android_system_tools_mkbootimg.git
+          git -C mkbootimg fetch --depth=1 origin 808ecd09666ffe0ff5800f02af693abce56eb395
+          git -C mkbootimg checkout --detach FETCH_HEAD
+          test "$(git -C mkbootimg rev-parse HEAD)" = 808ecd09666ffe0ff5800f02af693abce56eb395
+      - name: Verify ephemeral boot envelopes and single-property SLPI candidate
+        run: |
+          set -euo pipefail
+          mkdir -p alpha12-diagnostics
+          printf '%s\n' 'HOST-ONLY. No boot images, firmware or device writes. NOT FLASHABLE.' > alpha12-diagnostics/NOT-FLASHABLE.txt
+          python3 -m py_compile tools/nabu_alpha12_boot_envelope.py tools/nabu_alpha12_qemu.py
+          python3 tools/nabu_alpha12_boot_envelope.py --a9 alpha9 --a7 alpha7 --a11 alpha11 --mkbootimg mkbootimg --out alpha12-diagnostics | tee alpha12-diagnostics/boot-envelope.log
+      - name: Boot the actual Alpha 9 kernel in a diskless ARM64 virtual machine
+        run: |
+          set -euo pipefail
+          python3 tools/nabu_alpha12_qemu.py --a9 alpha9 --a11 alpha11 --out alpha12-diagnostics
+      - name: Upload host reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha12-BOOT-VM-AUDIT-NOT-FLASHABLE
+          path: alpha12-diagnostics/
+          if-no-files-found: warn
