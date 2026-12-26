@@ -44,3 +44,10 @@ Alpha 1 reproduces the earlier config/build with strict source pins, BTF, arm64 
 - Import candidates only via pinned commits, license/attribution review, isolated diffs and reproducible CI gates. Priority: battery reporting correctness, touch/pen, suspend, GPU compatibility, then measured efficiency; no overclock, thermal bypass, or game modification.
 - Later BakaSU-only integration must verify official manager identity and preserve SELinux, signed modules and hardware config. No root compatibility claims based on compilation.
 - No boot.img, flashable ZIP, recovery or partition write from Alpha 1. Hardware validation requires separately approved test plan and verified rollback assets.
+
+## Verified CI results — 26 December 2026
+
+- [Baseline run 51972740687](https://github.com/Shivamprakash190/Iron-Kernel-Nabu/actions/runs/51972740687), commit 3adc7629eec0ddc1b5dd12268799f31fa05664e9: success. Source download, eight B18 fixes, compilation and diagnostics upload passed. Log: `4.14.180-Iron-VMAX-V4-A1`; `Valid ARM64 Image; bytes: 37515776`. Image SHA256: d8f73c39e745b88234a92581fba20658d00056a38f5f9709bd4459934c87fa85. Diagnostic artifact 17922262221, Iron-V4-VMAX-Alpha1-4.14-NOT-FLASHABLE, 16089889 bytes, expires 2027-01-09.
+- [Profile run 51973132657](https://github.com/Shivamprakash190/Iron-Kernel-Nabu/actions/runs/51973132657), commit 6c1a5decf4d4e91465a92084952ea0e360887fb3: success. Shell syntax and mocked behavior passed: gaming cleanup, normal passthrough, saver entry/follow, visible apps, active roles, third-party scope, unknown-state refusal, zero hardware writes. Source-only artifact 17920679562, 9863 bytes, expires 2027-03-26.
+
+Both independent cloud CI gates passed. They do not establish an integrated bootable kernel/profile package. Root integration, matching ROM/vendor ABI, real Android profile execution, boot/rollback validation, and measured FPS, temperature, suspend and battery life remain unverified. No flashable package or device changes. Pause baseline monitor at this milestone.
