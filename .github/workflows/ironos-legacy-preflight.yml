@@ -16,7 +16,7 @@ jobs:
       - name: Audit Android 10 4.14 kernel and boot packaging
         if: always()
         run: python3 scripts/kernel_boot_audit.py --cache "${{ runner.temp }}/ironos-reference" --output reports/kernel-boot-audit.json
-      - name: Report host-only audits (no ROM or flashable images)
+      - name: Audit Android Q vendor/framework compatibility\n        if: always()\n        run: python3 scripts/vendor_compat_audit.py --cache "${{ runner.temp }}/ironos-reference" --output reports/vendor-compat-audit.json\n      - name: Report host-only audits (no ROM or flashable images)
         if: always()
         uses: actions/upload-artifact@v4
         with:
