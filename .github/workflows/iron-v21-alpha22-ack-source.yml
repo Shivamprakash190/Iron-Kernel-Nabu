@@ -21,7 +21,7 @@ jobs:
         run: |
           git init kernel
           git -C kernel remote add origin https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu-ACK-6.18.git
-          git -C kernel fetch --depth=1 origin ed88c0f80017edc345b81a04daf410ca711215f51
+          git -C kernel fetch --depth=1 origin ed88c0f80017edc345b81a04daf410ca711215f5
           git -C kernel checkout --detach FETCH_HEAD
           git clone --depth=1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang
           git -C clang sparse-checkout set clang-r596125
