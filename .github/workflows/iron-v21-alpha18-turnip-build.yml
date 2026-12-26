@@ -62,6 +62,10 @@ jobs:
           echo 'caf1c0061a68e88dfa74967a7e780c0e85d65b6c4e334cd69095a5dc54ad78bc  mesa.tar.xz' | sha256sum -c - | tee alpha18-diagnostics/source-check.txt
           tar -xf mesa.tar.xz
           test -f mesa-26.0.8/meson.build
+      - name: Apply checked conversions to exact Mesa release contexts
+        run: |
+          set -euo pipefail
+          python3 tools/mesa_2608_checked_narrowing.py mesa-26.0.8 alpha18-diagnostics/checked-narrowing.diff
       - name: Cross configure Android 13 Turnip DRM backend only
         run: |
           set -euo pipefail
