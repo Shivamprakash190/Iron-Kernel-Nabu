@@ -1,0 +1,92 @@
+name: Iron Kernel V2.1 Alpha 11 touch and diagnostic ramdisk
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha11-touch-ramdisk.yml'
+      - 'tools/nabu_alpha11_fw_probe.py'
+      - 'tools/nabu_diag_init.c'
+      - 'tools/nabu_diag_ramdisk.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  alpha11-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact Alpha 10 source hash report
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha10-INTEGRATION-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51884456520
+          path: alpha10
+      - name: Install cross-compiler and host diagnostic packages
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross libdrm-dev qemu-user cpio wireless-regdb openssl
+          aarch64-linux-gnu-gcc --version
+          qemu-aarch64 --version
+          dpkg-query -W wireless-regdb
+          (
+            cd alpha10
+            printf '%s\n' 'ecd61ec5f160fb62c1534cc816dfc5b71075ad4a4c36c4120bceeae22a5ba1d4  source-firmware-inventory.tsv' '380be4dd6b386a679d25c977be984d6dfccd289113056527d8640a1dc576ba18  report.json' | sha256sum -c -
+          )
+      - name: Fetch pinned driver and shipped regulatory certificates
+        run: |
+          set -euo pipefail
+          git init kernel-ref
+          git -C kernel-ref remote add origin https://github.com/mytiantian001/android_kernel_xiaomi_sm8150_nabu-ack-6.18.git
+          git -C kernel-ref sparse-checkout init --cone
+          git -C kernel-ref sparse-checkout set drivers/input/touchscreen/nt36523 net/wireless/certs
+          git -C kernel-ref fetch --depth=1 --filter=blob:none origin df0e162191c7e4d483f91b0f823210dd5960b9a1
+          git -C kernel-ref checkout --detach FETCH_HEAD
+          test "$(git -C kernel-ref rev-parse HEAD)" = df0e162191c7e4d483f91b0f823210dd5960b9a1
+      - name: Fetch verified firmware source candidates (read only)
+        run: |
+          set -euo pipefail
+          git init fw-ref
+          git -C fw-ref remote add origin https://github.com/map220v/nabu-firmware.git
+          git -C fw-ref fetch --depth=1 origin 60bcc8485fe3b36861a4b18bfd87d4784f285716
+          git -C fw-ref checkout --detach FETCH_HEAD
+          test "$(git -C fw-ref rev-parse HEAD)" = 60bcc8485fe3b36861a4b18bfd87d4784f285716
+          curl -fL --retry 2 --max-time 90 'https://gitlab.postmarketos.org/panpanpanpan/nabu-firmware/-/archive/d15fc36a670ef186ca32cdbc3e940ab18bcc2505/nabu-firmware-main.tar.gz' -o fw-ref.tar.gz
+          printf '%s\n' '0ebc6f597f892472cbe458078ecbceb92c5150cd8bb2d2d740d98d0c97e57a2e  fw-ref.tar.gz' | sha256sum -c -
+      - name: Compare exact touch firmware, SLPI container and regulatory signature
+        run: |
+          set -euo pipefail
+          mkdir -p alpha11-diagnostics
+          python3 -m py_compile tools/nabu_alpha11_fw_probe.py tools/nabu_diag_ramdisk.py
+          python3 tools/nabu_alpha11_fw_probe.py --fw fw-ref --archive fw-ref.tar.gz --kernel kernel-ref --a10 alpha10 --out alpha11-diagnostics | tee alpha11-diagnostics/firmware-probe.log
+      - name: Compile independent static ARM64 diagnostic init
+        run: |
+          set -euo pipefail
+          mkdir -p alpha11-diagnostics
+          aarch64-linux-gnu-gcc -static -Os -Wall -Wextra -Werror -I/usr/include/libdrm tools/nabu_diag_init.c -o diagnostic-init
+          aarch64-linux-gnu-strip diagnostic-init
+          aarch64-linux-gnu-readelf -h -l diagnostic-init | tee alpha11-diagnostics/init-elf.txt
+          grep -F AArch64 alpha11-diagnostics/init-elf.txt
+          if grep -q INTERP alpha11-diagnostics/init-elf.txt; then echo 'Unexpected dynamic interpreter'; exit 1; fi
+          qemu-aarch64 ./diagnostic-init --selftest | tee alpha11-diagnostics/qemu-selftest.txt
+          grep -F 'PASS: ARM64 diagnostic pattern self-test' alpha11-diagnostics/qemu-selftest.txt
+      - name: Package and validate compact test ramdisk (no boot image)
+        run: |
+          set -euo pipefail
+          python3 tools/nabu_diag_ramdisk.py diagnostic-init alpha11-diagnostics
+          gzip -t alpha11-diagnostics/nabu-diagnostic-ramdisk.cpio.gz.NOT-FLASHABLE
+          gzip -dc alpha11-diagnostics/nabu-diagnostic-ramdisk.cpio.gz.NOT-FLASHABLE | cpio -it --quiet | tee alpha11-diagnostics/ramdisk-entries.txt
+          test "$(wc -l < alpha11-diagnostics/ramdisk-entries.txt)" -eq 6
+          grep -Fx init alpha11-diagnostics/ramdisk-entries.txt
+          printf '%s\n' 'NOT FLASHABLE. Standalone diagnostic ramdisk and reports only. No Android recovery, boot image, firmware blobs, or device test. Never flash this archive.' > alpha11-diagnostics/NOT-FLASHABLE.txt
+      - name: Upload only diagnostic ramdisk and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha11-TOUCH-RAMDISK-NOT-FLASHABLE
+          path: alpha11-diagnostics/
+          if-no-files-found: warn
