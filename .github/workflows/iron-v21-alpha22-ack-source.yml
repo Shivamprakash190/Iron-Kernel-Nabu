@@ -53,7 +53,9 @@ jobs:
             grep -Fx "CONFIG_${symbol}=y" out/.config
           done
           grep -Fx 'CONFIG_TOUCHSCREEN_NT36523_SPI=m' out/.config
-          grep -Eq '^CONFIG_ZRAM=(y|m)
+          grep -E 'CONFIG_ZRAM=(y|m)' out/.config
+          grep -E 'CONFIG_ZRAM_DEF_COMP_(LZ4|LZORLE|LZO|ZSTD)=y' out/.config
+          grep -Fx 'CONFIG_PAHOLE_VERSION=130' out/.config
           make -s O=out ARCH=arm64 LLVM=1 kernelrelease
       - name: Compile baseline
         working-directory: kernel
