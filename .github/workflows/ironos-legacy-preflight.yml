@@ -13,11 +13,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check pinned upstream sources and synthetic boot format
         run: python3 scripts/preflight.py --cache "${{ runner.temp }}/ironos-reference" --output reports/preflight.json
-      - name: Report (no ROM or flashable images)
+      - name: Audit Android 10 4.14 kernel and boot packaging
+        if: always()
+        run: python3 scripts/kernel_boot_audit.py --cache "${{ runner.temp }}/ironos-reference" --output reports/kernel-boot-audit.json
+      - name: Report host-only audits (no ROM or flashable images)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ironos-legacy-preflight
-          path: reports/preflight.json
+          path: reports/*.json
           if-no-files-found: warn
           retention-days: 7
