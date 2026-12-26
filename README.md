@@ -7,7 +7,7 @@ Run the GitHub Actions preflight. It fetches small, pinned upstream source files
 
 The upstream Android 11 Nabu reference is explicitly experimental and not a validated device tree. Android 10 has API 29; the reference uses VNDK 30, VINTF FCM 5, boot header v3 and an Android 11 partition layout. Android 10's stock mkbootimg only supports headers through v2. The Android 11 host packer can be evaluated independently without replacing Nabu firmware.
 
-## Bring-up gates
+## Current next step\n\nThe workflow now emits `vendor-compat-audit.json` separately from the kernel audit. It intentionally remains `BLOCKED` until the Android Q product configuration is adapted to the Nabu Android 11 vendor interface (VNDK/API level, VINTF FCM level, HAL versions and header-v3 packaging). A green Actions run means the diagnostics completed; it does not mean a ROM was compiled or booted.\n\n## Bring-up gates
 1. Establish reproducible source references and run the host preflight.
 2. Resolve Android Q device configuration, partition/boot packaging, VNDK dependencies, HAL version differences and SELinux policy; retain accurate device metadata and preserve the original Nabu firmware and charging safeguards.
 3. Prepare a disk-capable remote Android build runner and attempt a minimal boot target. Standard hosted runner storage is unlikely to fit a full Android source build. Do not assume Q GSI plus R vendor is compatible.
