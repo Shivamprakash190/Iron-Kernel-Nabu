@@ -63,6 +63,7 @@ jobs:
           echo '592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6  mesa.tar.xz' | sha256sum -c - | tee alpha19-reports/source-check.txt
           tar -xf mesa.tar.xz
           test -f mesa-25.0.7/meson.build
+          ls -la mesa-25.0.7/subprojects | tee alpha19-reports/subprojects.txt
       - name: Cross configure Android 13 Turnip DRM backend only
         run: |
           set -euo pipefail
@@ -71,7 +72,7 @@ jobs:
             -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=33 \
             -Dandroid-stub=true -Dandroid-libbacktrace=disabled -Degl=disabled \
             -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm \
-            -Dllvm=disabled -Dallow-fallback-for=libdrm \
+            -Dllvm=disabled --force-fallback-for=libdrm \
             2>&1 | tee alpha19-reports/configure.log
           meson configure mesa-build > alpha19-reports/meson-options.txt
       - name: Verify strict narrowing checks and effective compile flags
