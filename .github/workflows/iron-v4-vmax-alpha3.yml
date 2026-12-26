@@ -1,9 +1,9 @@
-name: Iron V4 VMAX Asteroid A3 - native features
+name: VMAX V4 Alpha 3 - native features
 
 on:
   push:
     branches: [v4-vmax]
-    paths: ['.github/workflows/iron-v4-vmax-asteroid-a3.yml']
+    paths: ['.github/workflows/iron-v4-vmax-alpha3.yml']
   workflow_dispatch:
 
 permissions:
@@ -216,8 +216,8 @@ jobs:
               'static void update_touchfeature_value_work(struct work_struct *work) {\n\tint ret = 0;')
           PY
           git -C kernel diff --check
-          git -C kernel diff -- drivers/block/zram/zram_drv.c drivers/input/touchscreen/nt36523/nt36xxx.c > asteroid-v1-fixes.patch
-      - name: Configure and compile Asteroid candidate
+          git -C kernel diff -- drivers/block/zram/zram_drv.c drivers/input/touchscreen/nt36523/nt36xxx.c > vmax-a3-v1-fixes.patch
+      - name: Configure and compile VMAX Alpha 3 candidate
         shell: bash
         run: |
           set -euxo pipefail
@@ -230,7 +230,7 @@ jobs:
           cd kernel
           mkdir -p out
           cp ../arrow_kernel_config.txt out/.config
-          scripts/config --file out/.config --set-str LOCALVERSION '-Iron-VMAX-Asteroid-A3' -d LOCALVERSION_AUTO
+          scripts/config --file out/.config --set-str LOCALVERSION '-VMAX-V4-A3' -d LOCALVERSION_AUTO
           scripts/config --file out/.config \
             -e KSU -e KSU_MANUAL_HOOK -d KSU_TRACEPOINT_HOOK -d KSU_SUSFS \
             -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK -e KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
@@ -273,7 +273,7 @@ jobs:
           delta={k:[a.get(k,'n'),b.get(k,'n')] for k in sorted(a.keys()|b.keys()) if a.get(k,'n')!=b.get(k,'n')}
           allowed={'CONFIG_'+k for k in ('LOCALVERSION','TCP_CONG_ADVANCED','TCP_CONG_BBR','TCP_CONG_WESTWOOD','DEFAULT_CUBIC','NET_SCH_FQ','IOSCHED_BFQ','CRYPTO_ZSTD','ZSTD_COMPRESS','ZSTD_DECOMPRESS','XXHASH','CRYPTO_ALGAPI','CRYPTO_ACOMP2','CRYPTO_LZ4')}
           unexpected={k:v for k,v in delta.items() if k not in allowed}
-          Path('../asteroid-config-audit.json').write_text(json.dumps({'delta':delta,'unexpected':unexpected},indent=2)+'\n')
+          Path('../vmax-a3-config-audit.json').write_text(json.dumps({'delta':delta,'unexpected':unexpected},indent=2)+'\n')
           print(json.dumps({'delta':delta,'unexpected':unexpected},indent=2))
           assert not unexpected,unexpected
           PY
@@ -297,7 +297,7 @@ jobs:
           echo 'Preflight passed with BakaSU preinit disabled.'
           make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee ../build.log
           make "${args[@]}" -s kernelrelease | tee ../kernel-release.txt
-          grep -Fx '4.14.180-Iron-VMAX-Asteroid-A3' ../kernel-release.txt
+          grep -Fx '4.14.180-VMAX-V4-A3' ../kernel-release.txt
           python3 - <<'PY'
           from pathlib import Path
           import struct
@@ -320,10 +320,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Iron-V4-VMAX-Asteroid-A3-NOT-FLASHABLE
+          name: VMAX-V4-A3-NOT-FLASHABLE
           path: |
-            asteroid-v1-fixes.patch
-            asteroid-config-audit.json
+            vmax-a3-v1-fixes.patch
+            vmax-a3-config-audit.json
             source-commit.txt
             bakasu-commit.txt
             bakasu-compatibility.patch

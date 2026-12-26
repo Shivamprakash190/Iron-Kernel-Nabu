@@ -1,6 +1,6 @@
-# Iron V4 VMAX Asteroid — staged feature integration
+# VMAX — staged feature integration
 
-Goal: maximize proven useful capabilities while keeping V1-style smoothness, battery and hardware safety. Linux 4.14.180 ArrowOS pinned base, BakaSU pinned at 4ccbfff022d30158990098e915066f10dc273534, V1 and V2.1 untouched. Asteroid is a V4 development codename, not a claim of any other kernel project.
+Goal: maximize proven useful capabilities while keeping V1-style smoothness, battery and hardware safety. Linux 4.14.180 ArrowOS pinned base, BakaSU pinned at 4ccbfff022d30158990098e915066f10dc273534, V1 and V2.1 untouched. Public name: VMAX. Alpha 3 kernel release: 4.14.180-VMAX-V4-A3.
 
 ## A3 native-feature candidate
 - Build existing source-native TCP BBR, Westwood, FQ qdisc, BFQ, ZSTD; keep CUBIC TCP and CFQ storage defaults. No forced runtime tuning; BBR does not lower game UDP latency by itself.
@@ -24,3 +24,5 @@ Goal: maximize proven useful capabilities while keeping V1-style smoothness, bat
 | Charging, thermal, CPU/GPU | Existing Arrow settings | Protected; no tuning or safety bypass. |
 
 Do not claim superiority on FPS, heat or battery without comparative hardware measurements. No flashable package or device partition changes.
+
+Maintain the [feature attribution ledger](v4-vmax-feature-credits.md) with each new candidate or import. Record exact source commit, license/author credits, affected files, change status and test evidence. Never describe an inspiration reference as imported code.
