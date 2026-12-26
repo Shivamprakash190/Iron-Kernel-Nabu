@@ -1,3 +1,15 @@
+# Iron Kernel V4 VMAX — ArrowOS legacy baseline
+
+**Current base decision (26 Dec 2026): Linux 4.14.180**, pinned to ArrowOS-Devices/android_kernel_xiaomi_nabu @ 1f9fa708d7f57bf5c4b62329c3129b47ac538af6. User requested a 4.x option; use the existing ArrowOS-compatible source family, not a speculative 6.x or 7.x replacement. Prior 6.18 plan below is historical; its first workflow [run 51972387905](https://github.com/Shivamprakash190/Iron-Kernel-Nabu/actions/runs/51972387905) failed YAML parsing before a job started (line 175). No compilation occurred.
+
+V4 Alpha 1 uses the original ArrowOS config blob 5ebcbf0343d0baad3c9f0248d5de8e488504cdd2 and the already-used B18 toolchain compatibility edits, Clang 14 on Ubuntu 22.04, no root, no gaming tweaks, no altered charging/thermal settings and no permissive cmdline. Validate source/config, ARM64 Image, enabled legacy touch/KGSL/charging/thermal/SELinux options, and config drift. Diagnostic artifact only. V1, main and V2.1 remain untouched.
+
+Safe selective backports from Q2WIP and other sources require independent pinned review, preserving the legacy KGSL and hardware ABI. Compare 4.14.336 source for relevant fixes after baseline, but do not blindly merge vendor trees. 4.14 is an old kernel series; newer version strings alone do not establish security coverage. No boot or charging safety claim from compilation.
+
+---
+
+## Historical modern-kernel source audit (retained for reference)
+
 # Iron Kernel V4 VMAX — Alpha 1 source selection and safety gates
 
 Status: experimental cloud-only diagnostic build; NOT FLASHABLE. No device action. The V1, main and v2.1-linux-6.18 refs are not edited by this project. This branch starts from the successful Alpha 6 project commit 4bca5bfc7705c03a71077d481d30d16ddc2aed9b.
