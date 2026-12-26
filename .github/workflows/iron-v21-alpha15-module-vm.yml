@@ -1,0 +1,53 @@
+name: Iron Kernel V2.1 Alpha 15 signed module and Android primitive VM tests
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha15-module-vm.yml'
+      - 'tools/nabu_alpha15_init.c'
+      - 'tools/nabu_alpha15_module_vm.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  alpha15-module-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact Alpha 9 kernel and matching signed modules
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha9-BakaSU-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51880147793
+          path: alpha9
+      - name: Install ARM64 VM and cross compilation tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - name: Compile static isolated VM init
+        run: |
+          set -euo pipefail
+          aarch64-linux-gnu-gcc -static -Os -Wall -Wextra -Werror tools/nabu_alpha15_init.c -o vm-init
+          aarch64-linux-gnu-strip vm-init
+          aarch64-linux-gnu-readelf -h -l vm-init | tee init-elf.txt
+          grep -F AArch64 init-elf.txt
+          if grep -q INTERP init-elf.txt; then exit 1; fi
+      - name: Validate 6.18 driver modules and execute diskless VM with strict signatures
+        run: |
+          set -euo pipefail
+          mkdir -p alpha15-diagnostics
+          printf '%s\n' 'VM ONLY. No device boot image, Android, firmware or installer. NOT FLASHABLE.' > alpha15-diagnostics/NOT-FLASHABLE.txt
+          python3 -m py_compile tools/nabu_alpha15_module_vm.py
+          python3 tools/nabu_alpha15_module_vm.py --a9 alpha9 --init vm-init --out alpha15-diagnostics | tee alpha15-diagnostics/validation.log
+      - name: Upload reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha15-MODULE-VM-NOT-FLASHABLE
+          path: alpha15-diagnostics/
+          if-no-files-found: warn
