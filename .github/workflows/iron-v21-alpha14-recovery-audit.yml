@@ -1,0 +1,39 @@
+name: Iron Kernel V2.1 Alpha 14 recovery preservation audit
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha14-recovery-audit.yml'
+      - 'tools/nabu_alpha14_recovery_audit.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recovery-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact Alpha 9 kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha9-BakaSU-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51880147793
+          path: alpha9
+      - name: Verify in-memory boot v3 round trip against synthetic recovery fixture
+        run: |
+          set -euo pipefail
+          mkdir -p alpha14-diagnostics
+          printf '%s\n' 'HOST ONLY. Synthetic fixture. No private backup, no boot image, NOT FLASHABLE.' > alpha14-diagnostics/NOT-FLASHABLE.txt
+          python3 -m py_compile tools/nabu_alpha14_recovery_audit.py
+          python3 tools/nabu_alpha14_recovery_audit.py --kernel alpha9/out/arch/arm64/boot/Image | tee alpha14-diagnostics/recovery-audit.json
+      - name: Upload report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha14-RECOVERY-AUDIT-NOT-FLASHABLE
+          path: alpha14-diagnostics/
+          if-no-files-found: warn
