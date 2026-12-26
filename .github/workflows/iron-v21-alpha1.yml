@@ -1,4 +1,4 @@
-name: Iron Kernel V2.1 Alpha 3
+name: Iron Kernel V2.1 Alpha 4
 on:
   push:
     branches: [v2.1-linux-6.18]
@@ -44,14 +44,40 @@ jobs:
         run: |
           set -o pipefail
           make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image dtbs modules 2>&1 | tee build.log
+      - name: Validate compiled Nabu outputs
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          mkdir -p validation
+          python3 - <<'PY' | tee validation/image.txt
+          from pathlib import Path
+          import struct
+          p = Path("out/arch/arm64/boot/Image")
+          with p.open("rb") as f:
+              h = f.read(64)
+          assert len(h) == 64 and h[56:60] == b"ARM\\x64", "Invalid ARM64 Image magic"
+          print("ARM64 Image header valid; bytes:", p.stat().st_size)
+          PY
+          find out/arch/arm64/boot/dts -type f -iname '*nabu*.dtb' -print > validation/dtbs.txt
+          test -s validation/dtbs.txt
+          while IFS= read -r dtb; do
+            echo "$dtb"
+            fdtget -t s "$dtb" / compatible
+            dtc -I dtb -O dts "$dtb" > "validation/$(basename "$dtb").dts"
+          done < validation/dtbs.txt | tee validation/compatible.txt
+          grep -E '^CONFIG_(ANDROID|ANDROID_BINDER_IPC|ANDROID_BINDERFS|MODULES|DRM|INPUT|USB|MMC|SCSI|BLK_DEV_INITRD|EXT4_FS|F2FS_FS|SECURITY_SELINUX)=' out/.config > validation/android-config.txt || true
+          find out -type f -name '*.ko' | sort > validation/modules.txt
+          make O=out ARCH=arm64 LLVM=1 kernelrelease > validation/kernelrelease.txt
+          sha256sum out/arch/arm64/boot/Image > validation/sha256.txt
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Iron-V2.1-Alpha3-NOT-FLASHABLE
+          name: Iron-V2.1-Alpha4-NOT-FLASHABLE
           path: |
             kernel/out/.config
             kernel/out/arch/arm64/boot/Image
             kernel/out/arch/arm64/boot/dts/qcom/*nabu*.dtb
             kernel/build.log
+            kernel/validation/
           include-hidden-files: true
