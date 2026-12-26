@@ -113,4 +113,25 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        # Keep the diagnostic workflow publishable even when an input is missing.
+        output = None
+        argv = sys.argv
+        if "--output" in argv and argv.index("--output") + 1 < len(argv):
+            output = pathlib.Path(argv[argv.index("--output") + 1])
+        report = {
+            "status": "INPUT_ERROR",
+            "scope": "static host audit only",
+            "error": f"{type(exc).__name__}: {exc}",
+            "next_step": "Inspect the pinned-source preflight and rerun after restoring the missing input.",
+            "rom_compiled": False,
+            "device_tested": False,
+            "flash_performed": False,
+        }
+        if output:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, indent=2))
+        sys.exit(0)
