@@ -1,0 +1,61 @@
+{
+  "nabu_device": {
+    "repo": "bm0x/lineage_device_xiaomi_nabu",
+    "ref": "250a1abe454fad7dbd2854d8e3c8874f223ed1fd",
+    "files": {
+      "BoardConfig.mk": "board.mk",
+      "device.mk": "device.mk",
+      "manifest.xml": "vendor-manifest.xml"
+    }
+  },
+  "lineage_q_build": {
+    "repo": "LineageOS/android_build",
+    "ref": "71a47798ac090b81c6b7db0b5c470f1fa3e604cd",
+    "files": {
+      "core/version_defaults.mk": "q-version.mk"
+    }
+  },
+  "lineage_q_interfaces": {
+    "repo": "LineageOS/android_hardware_interfaces",
+    "ref": "02951860e9c95f19384fa07522925537d8c17a18",
+    "files": {
+      "compatibility_matrices/compatibility_matrix.4.xml": "q-fcm.xml"
+    }
+  },
+  "lineage_q_core": {
+    "repo": "LineageOS/android_system_core",
+    "ref": "6d27634866be5b646a8cea1f9abeae902fd831e5",
+    "files": {
+      "mkbootimg/mkbootimg.py": "q-mkbootimg.py"
+    }
+  },
+  "lineage_r_boot_tool": {
+    "repo": "LineageOS/android_system_tools_mkbootimg",
+    "ref": "ed76fccb92950d0d1fba31cc5777944a5a636c23",
+    "files": {
+      "mkbootimg.py": "r-mkbootimg.py"
+    }
+  },
+  "nabu_kernel": {
+    "repo": "ArrowOS-Devices/android_kernel_xiaomi_nabu",
+    "ref": "1f9fa708d7f57bf5c4b62329c3129b47ac538af6",
+    "files": {
+      "Makefile": "kernel.mk"
+    }
+  },
+  "lineage_manifest": {
+    "repo": "LineageOS/android",
+    "ref": "c7b3d4b65b79e2e0d6a891547ad138e1fcdafb56",
+    "files": {}
+  },
+  "nabu_stock_kernel": {
+    "repo": "MiCode/Xiaomi_Kernel_OpenSource",
+    "ref": "71b6effd2dfa8f703dd1ea17acd1323b2fd3cf6c",
+    "files": {}
+  },
+  "nabu_vendor_reference": {
+    "repo": "bm0x/proprietary_vendor_xiaomi_nabu",
+    "ref": "68c5cf189f7bdf8132f7d60c7dfc39acefb14722",
+    "files": {}
+  }
+}

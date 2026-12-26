@@ -1,0 +1,23 @@
+name: IronOS Legacy - Android 10 preflight
+on:
+  push:
+    branches: [ironos-legacy-android10]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compatibility-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check pinned upstream sources and synthetic boot format
+        run: python3 scripts/preflight.py --cache "${{ runner.temp }}/ironos-reference" --output reports/preflight.json
+      - name: Report (no ROM or flashable images)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ironos-legacy-preflight
+          path: reports/preflight.json
+          if-no-files-found: warn
+          retention-days: 7
