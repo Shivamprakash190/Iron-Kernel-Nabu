@@ -25,6 +25,9 @@ jobs:
       - name: Inventory Nabu partition and OTA declarations
         if: always()
         run: python3 scripts/nabu_partition_inventory.py --cache "${{ runner.temp }}/ironos-reference" --output reports/nabu-partition-inventory.json
+      - name: Evaluate guarded Android 10 source-build readiness
+        if: always()
+        run: python3 scripts/source_build_gate.py --reports reports --output reports/source-build-readiness.json
       - name: Report host-only audits (no ROM or flashable images)
         if: always()
         uses: actions/upload-artifact@v4
