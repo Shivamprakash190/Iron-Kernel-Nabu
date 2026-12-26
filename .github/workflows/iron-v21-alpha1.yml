@@ -1,4 +1,4 @@
-name: Iron Kernel V2.1 Alpha 4
+name: Iron Kernel V2.1 Alpha 5
 on:
   push:
     branches: [v2.1-linux-6.18]
@@ -55,7 +55,7 @@ jobs:
           p = Path("out/arch/arm64/boot/Image")
           with p.open("rb") as f:
               h = f.read(64)
-          assert len(h) == 64 and h[56:60] == b"ARM\\x64", "Invalid ARM64 Image magic"
+          assert len(h) == 64 and struct.unpack_from("<I", h, 0x38)[0] == 0x644D5241, "Invalid ARM64 Image magic: " + h[56:60].hex()
           print("ARM64 Image header valid; bytes:", p.stat().st_size)
           PY
           find out/arch/arm64/boot/dts -type f -iname '*nabu*.dtb' -print > validation/dtbs.txt
@@ -73,7 +73,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Iron-V2.1-Alpha4-NOT-FLASHABLE
+          name: Iron-V2.1-Alpha5-NOT-FLASHABLE
           path: |
             kernel/out/.config
             kernel/out/arch/arm64/boot/Image
