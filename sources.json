@@ -57,5 +57,19 @@
     "repo": "bm0x/proprietary_vendor_xiaomi_nabu",
     "ref": "68c5cf189f7bdf8132f7d60c7dfc39acefb14722",
     "files": {}
+  },
+  "vayu_device": {
+    "repo": "xiaomi-sm8150-devs/android_device_xiaomi_vayu",
+    "ref": "8c302ef4ab76330c232dce79ebf4aeae81dab3c8",
+    "files": {
+      "BoardConfig.mk": "vayu-board.mk"
+    }
+  },
+  "vayu_common": {
+    "repo": "xiaomi-sm8150-devs/android_device_xiaomi_sm8150-common",
+    "ref": "51190cc70d119703e886b1afac8642e50534b6dc",
+    "files": {
+      "BoardConfigCommon.mk": "vayu-common-board.mk"
+    }
   }
 }
