@@ -1,0 +1,127 @@
+diff --git a/power/Power.cpp b/power/Power.cpp
+index 240f9bd..069b235 100644
+--- a/power/Power.cpp
++++ b/power/Power.cpp
+@@ -39,6 +39,7 @@
+ 
+ #include <android-base/logging.h>
+ #include <android/binder_manager.h>
++#include <android/binder_status.h>
+ #include <android/binder_process.h>
+ 
+ #include <linux/input.h>
+@@ -66,12 +67,26 @@ void setInteractive(bool interactive) {
+ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
+     LOG(INFO) << "Power setMode: " << static_cast<int32_t>(type) << " to: " << enabled;
+     switch(type){
+-        case Mode::DOUBLE_TAP_TO_WAKE:
+-            {
++        case Mode::DOUBLE_TAP_TO_WAKE: {
++            if (!gTouchFeatureService) {
++                gTouchFeatureService = ITouchFeature::tryGetService();
++            }
+             if (!gTouchFeatureService) {
+-            gTouchFeatureService = ITouchFeature::getService();
+-            } gTouchFeatureService->setTouchMode(14, enabled ? 1 : 0);
+-            } break;
++                LOG(WARNING) << "TouchFeature HAL unavailable";
++                return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++            }
++            auto result = gTouchFeatureService->setTouchMode(14, enabled ? 1 : 0);
++            if (!result.isOk()) {
++                LOG(WARNING) << "TouchFeature HAL transport failed";
++                gTouchFeatureService.clear();
++                return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++            }
++            if (!static_cast<bool>(result)) {
++                LOG(WARNING) << "TouchFeature HAL rejected DT2W request";
++                return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++            }
++            break;
++        }
+         case Mode::LOW_POWER:
+         case Mode::LAUNCH:
+         case Mode::EXPENSIVE_RENDERING:
+@@ -87,7 +102,10 @@ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
+             break;
+         case Mode::INTERACTIVE:
+             setInteractive(enabled);
+-            power_hint(POWER_HINT_INTERACTION, NULL);
++            // A display-off transition must not request a CPU interaction boost.
++            if (enabled) {
++                power_hint(POWER_HINT_INTERACTION, NULL);
++            }
+             break;
+         case Mode::SUSTAINED_PERFORMANCE:
+         case Mode::FIXED_PERFORMANCE:
+diff --git a/power/power-msmnile.c b/power/power-msmnile.c
+index 8d41043..931971e 100644
+--- a/power/power-msmnile.c
++++ b/power/power-msmnile.c
+@@ -48,50 +48,29 @@
+ #include "power-common.h"
+ #include "utils.h"
+ 
+-static int display_fd;
+ #define SYS_DISPLAY_PWR "/sys/kernel/hbtp/display_pwr"
+ 
+ int set_interactive_override(int on)
+ {
+-    static const char *display_on = "1";
+-    static const char *display_off = "0";
++    const char *value = on ? "1" : "0";
+     char err_buf[80];
+-    static int init_interactive_hint = 0;
+-    static int set_i_count = 0;
+-    int rc = 0;
+-
+-    set_i_count ++;
+-    ALOGI("Got set_interactive hint on= %d, count= %d\n", on, set_i_count);
+-
+-    if (init_interactive_hint == 0)
+-    {
+-        //First time the display is turned off
+-        display_fd = TEMP_FAILURE_RETRY(open(SYS_DISPLAY_PWR, O_RDWR));
+-        if (display_fd < 0) {
+-            strerror_r(errno,err_buf,sizeof(err_buf));
+-            ALOGE("Error opening %s: %s\n", SYS_DISPLAY_PWR, err_buf);
+-        }
+-        else
+-            init_interactive_hint = 1;
++    int fd = TEMP_FAILURE_RETRY(open(SYS_DISPLAY_PWR, O_WRONLY | O_CLOEXEC));
++
++    if (fd < 0) {
++        strerror_r(errno, err_buf, sizeof(err_buf));
++        ALOGE("Error opening %s: %s\n", SYS_DISPLAY_PWR, err_buf);
++        return HINT_HANDLED;
+     }
+-    else
+-        if (!on ) {
+-            /* Display off. */
+-            rc = TEMP_FAILURE_RETRY(write(display_fd, display_off, strlen(display_off)));
+-            if (rc < 0) {
+-                strerror_r(errno,err_buf,sizeof(err_buf));
+-                ALOGE("Error writing %s to  %s: %s\n", display_off, SYS_DISPLAY_PWR, err_buf);
+-            }
+-        }
+-        else {
+-            /* Display on */
+-            rc = TEMP_FAILURE_RETRY(write(display_fd, display_on, strlen(display_on)));
+-            if (rc < 0) {
+-                strerror_r(errno,err_buf,sizeof(err_buf));
+-                ALOGE("Error writing %s to  %s: %s\n", display_on, SYS_DISPLAY_PWR, err_buf);
+-            }
+-        }
+ 
++    // Apply every transition, including the first; don't retain a stale sysfs fd.
++    ssize_t rc = TEMP_FAILURE_RETRY(write(fd, value, 1));
++    if (rc < 0) {
++        strerror_r(errno, err_buf, sizeof(err_buf));
++        ALOGE("Error writing to %s: %s\n", SYS_DISPLAY_PWR, err_buf);
++    } else if (rc != 1) {
++        ALOGE("Short write to %s\n", SYS_DISPLAY_PWR);
++    }
++    close(fd);
+     return HINT_HANDLED;
+ }
+ 

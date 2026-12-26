@@ -1,0 +1,58 @@
+name: Iron Vendor Alpha 1 source verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [iron-vendor]
+    paths:
+      - 'iron-vendor/**'
+      - '.github/workflows/iron-vendor-verify.yml'
+permissions:
+  contents: read
+jobs:
+  source-validation:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Iron Vendor
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout pinned ArrowOS Nabu device tree
+        uses: actions/checkout@v4
+        with:
+          repository: ArrowOS-Devices/android_device_xiaomi_nabu
+          ref: 7e9a0055afb8e9f5c4d647216bf796b42225e593
+          path: upstream-device
+          persist-credentials: false
+      - name: Verify and apply exact source patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream-device rev-parse HEAD)" = 7e9a0055afb8e9f5c4d647216bf796b42225e593
+          patch="$GITHUB_WORKSPACE/iron-vendor/patches/0001-power-display-touch-reliability.patch"
+          git -C upstream-device apply --check "$patch"
+          git -C upstream-device apply "$patch"
+          git -C upstream-device diff --check
+          printf '%s\n' power/Power.cpp power/power-msmnile.c > expected-files
+          git -C upstream-device diff --name-only > actual-files
+          diff -u expected-files actual-files
+          git -C upstream-device apply --reverse --check "$patch"
+      - name: Run host regression tests
+        run: python3 iron-vendor/tests/test_power.py upstream-device | tee regression-report.txt
+        shell: bash
+      - name: Prepare source-only artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          cp -r iron-vendor/. artifact/
+          cp regression-report.txt artifact/
+          printf '%s\n' 'SOURCE ONLY — no Android HAL binary or flashable vendor image.' > artifact/DO-NOT-FLASH.txt
+          (cd artifact && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - name: Upload source-only artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-Vendor-Alpha1-source-only
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 14
