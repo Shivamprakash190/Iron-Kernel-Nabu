@@ -1,0 +1,10 @@
+# Add exact third-party package names to exempt them from force-stop, one per line.
+com.android.systemui
+com.google.android.inputmethod.latin
+com.google.android.apps.messaging
+com.google.android.dialer
+com.android.dialer
+com.ironfist.pen
+moe.shizuku.privileged.api
+com.google.android.verifier
+com.google.android.contactkeys

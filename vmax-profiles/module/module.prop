@@ -1,0 +1,6 @@
+id=iron_v4_vmax_profiles
+name=Iron V4 VMAX Auto Profiles
+version=0.1-alpha
+versionCode=1
+author=Shivam Prakash
+description=App-only Normal, Gaming and Battery Saver automation for Nabu VMAX Alpha 1. No CPU GPU thermal charging or display writes.

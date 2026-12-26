@@ -1,0 +1,31 @@
+name: Iron V4 VMAX App Profiles (offline tests)
+on:
+  push:
+    branches: [v4-vmax]
+    paths:
+      - 'vmax-profiles/**'
+      - '.github/workflows/iron-v4-vmax-profiles.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test shell syntax and mocked Android profile behavior
+        run: |
+          set -euo pipefail
+          for file in vmax-profiles/module/*.sh; do sh -n "$file"; done
+          python3 vmax-profiles/test_profiles.py | tee vmax-profile-test-results.txt
+      - name: Upload source and test results only
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V4-VMAX-App-Profiles-SOURCE-NOT-INSTALLABLE
+          path: |
+            vmax-profiles/
+            vmax-profile-test-results.txt
+          if-no-files-found: error
