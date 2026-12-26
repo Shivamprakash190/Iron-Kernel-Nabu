@@ -1,0 +1,94 @@
+name: Iron Kernel V2.1 Alpha 10 integration preflight
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha10-integration.yml'
+      - 'tools/nabu_alpha10_integration.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  alpha10-host-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download pinned rooted Alpha 9 build
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha9-BakaSU-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51880147793
+          path: alpha9
+      - name: Download pinned Alpha 7 DT audit
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha7-DT-PROBE-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51878784251
+          path: alpha7
+      - name: Verify inputs and install host depmod if needed
+        run: |
+          set -euo pipefail
+          (cd alpha9; sha256sum -c validation/sha256.txt)
+          if ! command -v depmod; then sudo apt-get update; sudo apt-get install -y kmod; fi
+          depmod --version
+      - name: Obtain exact read-only device tree reference
+        run: |
+          set -euo pipefail
+          git init reference-device
+          git -C reference-device remote add origin https://github.com/SeimoDev/android_device_xiaomi_nabu.git
+          git -C reference-device fetch --depth=1 origin 7813b5f2beea8eb14baee83af329e1bdbb9cbcfd
+          git -C reference-device checkout --detach FETCH_HEAD
+          test "$(git -C reference-device rev-parse HEAD)" = 7813b5f2beea8eb14baee83af329e1bdbb9cbcfd
+          grep -E '^BOARD_(BOOT_HEADER_VERSION|KERNEL_IMAGE_NAME|INCLUDE_DTB_IN_BOOTIMG)' reference-device/BoardConfig.mk
+      - name: Obtain firmware source candidates for read-only metadata audit
+        run: |
+          set -euo pipefail
+          git init reference-fw
+          git -C reference-fw remote add origin https://github.com/map220v/nabu-firmware.git
+          if git -C reference-fw fetch --depth=1 origin 60bcc8485fe3b36861a4b18bfd87d4784f285716 && git -C reference-fw checkout --detach FETCH_HEAD; then
+            test "$(git -C reference-fw rev-parse HEAD)" = 60bcc8485fe3b36861a4b18bfd87d4784f285716
+          else
+            echo 'Firmware repository unavailable; audit will record source unavailable.'
+            rm -rf reference-fw
+          fi
+          if ! curl -fL --retry 1 --max-time 75 'https://gitlab.postmarketos.org/panpanpanpan/nabu-firmware/-/archive/d15fc36a670ef186ca32cdbc3e940ab18bcc2505/nabu-firmware-main.tar.gz' -o reference-fw.tar.gz; then
+            echo 'Pinned firmware archive unavailable; audit will record source unavailable.'
+            rm -f reference-fw.tar.gz
+          fi
+      - name: Audit rooted module candidates, firmware paths and boot size
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/nabu_alpha10_integration.py tools/nabu_alpha8_module_probe.py tools/nabu_alpha7_dt_probe.py
+          python3 tools/nabu_alpha10_integration.py --a9 alpha9 --a7 alpha7 --device-tree reference-device --fw-tree reference-fw --fw-archive reference-fw.tar.gz --out alpha10-diagnostics
+          cat alpha10-diagnostics/firmware-path-audit.tsv
+      - name: Verify exact Alpha 9 dependency subset with depmod
+        run: |
+          set -euo pipefail
+          release="$(cat alpha9/validation/kernelrelease.txt)"
+          stage="$PWD/alpha10-diagnostics/module-audit/candidate-stage"
+          test "$(find "$stage/lib/modules/$release/kernel" -type f -name '*.ko' | wc -l)" -eq 78
+          depmod -b "$stage" -e -F "$PWD/alpha9/out/System.map" "$release" 2>alpha10-diagnostics/candidate-depmod.txt
+          cat alpha10-diagnostics/candidate-depmod.txt
+          test ! -s alpha10-diagnostics/candidate-depmod.txt
+          test "$(wc -l < "$stage/lib/modules/$release/modules.dep")" -eq 78
+          rm -rf "$stage"
+          echo 'PASS: all 78 candidate module dependency entries regenerated for Alpha 9'
+      - name: Upload text diagnostics only (no firmware or boot image)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha10-INTEGRATION-NOT-FLASHABLE
+          path: |
+            alpha10-diagnostics/*.txt
+            alpha10-diagnostics/*.json
+            alpha10-diagnostics/*.tsv
+            alpha10-diagnostics/module-audit/*.txt
+            alpha10-diagnostics/module-audit/*.json
+            alpha10-diagnostics/module-audit/*.tsv
+          if-no-files-found: warn
