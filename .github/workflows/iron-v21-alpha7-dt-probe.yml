@@ -1,0 +1,56 @@
+name: Iron Kernel V2.1 Alpha 7 DT compatibility probe
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha7-dt-probe.yml'
+      - 'tools/nabu_alpha7_dt_probe.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  host-dt-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host DT tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler
+          command -v dtc
+          command -v fdtput
+          command -v fdtoverlay
+      - name: Download exact Alpha 6 diagnostic artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha6-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51874523508
+          path: alpha6
+      - name: Verify Alpha 6 build inputs
+        working-directory: alpha6
+        run: |
+          set -euo pipefail
+          sha256sum -c validation/sha256.txt
+          printf '%s\n' 'c88ce82e404667760b96f7ceb0c804004aca264ede5c0532562b33c5933a0368  out/arch/arm64/boot/dts/qcom/sm8150-xiaomi-nabu.dtb' | sha256sum -c -
+          printf '%s\n' '4bbf155ac0f6307a247e6246d7e0e5b04409afdfd6f4df9c8d8b7881fc2ae710  out/arch/arm64/boot/Image' | sha256sum -c -
+          grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' out/.config
+          grep -Fx 'CONFIG_DEBUG_INFO_BTF_MODULES=y' out/.config
+          test "$(wc -l < validation/installed-modules.txt)" -eq 198
+          test ! -s validation/depmod.txt
+      - name: Build and apply host-only selector overlay
+        run: |
+          python3 -m py_compile tools/nabu_alpha7_dt_probe.py
+          python3 tools/nabu_alpha7_dt_probe.py \
+            --alpha6-dtb alpha6/out/arch/arm64/boot/dts/qcom/sm8150-xiaomi-nabu.dtb \
+            --out alpha7-diagnostics
+      - name: Upload host diagnostics (NOT FLASHABLE)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha7-DT-PROBE-NOT-FLASHABLE
+          path: alpha7-diagnostics/
+          if-no-files-found: warn
