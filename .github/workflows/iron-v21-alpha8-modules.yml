@@ -1,0 +1,93 @@
+name: Iron Kernel V2.1 Alpha 8 module integration audit
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha8-modules.yml'
+      - 'tools/nabu_alpha8_module_probe.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  host-module-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure host depmod is available
+        run: |
+          if ! command -v depmod; then
+            sudo apt-get update
+            sudo apt-get install -y kmod
+          fi
+          depmod --version
+      - name: Download pinned Alpha 6 diagnostic artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha6-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51874523508
+          path: alpha6
+      - name: Download pinned Alpha 7 host DT probe
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha7-DT-PROBE-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51878784251
+          path: alpha7
+      - name: Independently verify release inputs
+        run: |
+          set -euo pipefail
+          (
+            cd alpha6
+            sha256sum -c validation/sha256.txt
+            sha256sum -c <<'SHA'
+          2197f0ff6c771734407704f15067bd2f14f60db63b51ae7ede2ef015e97e9669  out/.config
+          711c664fe55622a0ef43437d9eecd748b3becd62e7fe25746c12324702e1b0a3  out/System.map
+          97cf0b52d01762719dfc94e6f273d9bbfe8cc43bef92b5c7135fd2f35824eb3f  validation/module-manifest.tsv
+          c88ce82e404667760b96f7ceb0c804004aca264ede5c0532562b33c5933a0368  out/arch/arm64/boot/dts/qcom/sm8150-xiaomi-nabu.dtb
+          SHA
+            grep -Fx 'df0e162191c7e4d483f91b0f823210dd5960b9a1' validation/source-commit.txt
+          )
+          (
+            cd alpha7
+            sha256sum -c <<'SHA'
+          c89bd14fad47f01a40552f97cd45c75669f7f09b96708939d8d8d12c71e54668  nabu-merged.dtb.NOT-FLASHABLE
+          36babb0bf6fd10f15c19a0876151c8a63b4762d66bd99bfa734f24fec96c37d6  nabu-selector-table.img.NOT-FLASHABLE
+          SHA
+          )
+      - name: Check module, DT and firmware integration candidates
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/nabu_alpha8_module_probe.py tools/nabu_alpha7_dt_probe.py
+          python3 tools/nabu_alpha8_module_probe.py --alpha6 alpha6 --alpha7 alpha7 --out alpha8-diagnostics
+      - name: Regenerate dependency metadata for exact candidate subset
+        run: |
+          set -euo pipefail
+          release="$(cat alpha6/validation/kernelrelease.txt)"
+          stage="$PWD/alpha8-diagnostics/candidate-stage"
+          test "$(find "$stage/lib/modules/$release/kernel" -type f -name '*.ko' | wc -l)" -eq 78
+          depmod -b "$stage" -e -F "$PWD/alpha6/out/System.map" "$release" 2>alpha8-diagnostics/candidate-depmod.txt
+          cat alpha8-diagnostics/candidate-depmod.txt
+          test ! -s alpha8-diagnostics/candidate-depmod.txt
+          test "$(wc -l < "$stage/lib/modules/$release/modules.dep")" -eq 78
+          tar -C "$stage" -czf alpha8-diagnostics/nabu-candidate-modules-NOT-FLASHABLE.tar.gz lib/modules
+          rm -rf "$stage"
+          (
+            cd alpha8-diagnostics
+            sha256sum nabu-candidate-modules-NOT-FLASHABLE.tar.gz > sha256.txt
+          )
+      - name: Upload host diagnostics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha8-MODULE-AUDIT-NOT-FLASHABLE
+          path: |
+            alpha8-diagnostics/*.txt
+            alpha8-diagnostics/*.json
+            alpha8-diagnostics/*.tsv
+            alpha8-diagnostics/*-NOT-FLASHABLE.tar.gz
+          if-no-files-found: warn
