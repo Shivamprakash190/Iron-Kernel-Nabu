@@ -1,0 +1,29 @@
+{
+  "project": "IronOS LineageOS Linux 6.x Nabu",
+  "device": "nabu",
+  "kernel_track": "v2.1-linux-6.18",
+  "android_framework": {
+    "status": "not_selected",
+    "rule": "select only after vendor interface and boot packaging are verified"
+  },
+  "device_tree": {
+    "status": "not_imported",
+    "rule": "do not copy Vayu/Bhima device-specific files"
+  },
+  "vendor_blobs": {
+    "status": "not_imported",
+    "rule": "retain Nabu-specific blobs and licensing boundaries"
+  },
+  "boot": {
+    "status": "host_audit_only",
+    "flash_allowed": false
+  },
+  "gates": [
+    "select LineageOS framework release",
+    "match Nabu vendor interface",
+    "integrate Linux 6.x DTB and modules",
+    "validate VINTF and SELinux",
+    "build host-only ROM target",
+    "prepare recovery and diagnostics"
+  ]
+}
