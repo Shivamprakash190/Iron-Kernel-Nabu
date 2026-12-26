@@ -1,0 +1,42 @@
+name: VMAX Alpha 2 read-only boot layout audit
+on:
+  push:
+    branches: [v4-vmax]
+    paths:
+      - '.github/workflows/iron-v4-vmax-boot-audit.yml'
+      - 'vmax-profiles/audit_boot_layout.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned public release reference and BoardConfig
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p boot-audit-input/v1
+          gh release download vB24-beta --repo Shivamprakash190/Iron-Kernel-Nabu --pattern IronFist-B24-Working-boot.img --dir boot-audit-input/v1
+          curl --fail --location --retry 3 'https://raw.githubusercontent.com/ArrowOS-Devices/android_device_xiaomi_nabu/7e9a0055afb8e9f5c4d647216bf796b42225e593/BoardConfig.mk' -o boot-audit-input/BoardConfig.mk
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51977529354
+          name: Iron-V4-VMAX-Alpha2-BakaSU-4.14-NOT-FLASHABLE
+          path: boot-audit-input/a2
+      - name: Validate reference layout and candidate capacity
+        run: python3 vmax-profiles/audit_boot_layout.py
+      - name: Upload metadata report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VMAX-Alpha2-boot-layout-metadata-NOT-FLASHABLE
+          path: vmax-boot-layout-audit.json
+          if-no-files-found: warn
