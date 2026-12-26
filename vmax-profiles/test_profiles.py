@@ -66,3 +66,11 @@ with tempfile.TemporaryDirectory(prefix='vmax-test-') as root:
     text=daemon.read_text()
     assert not any(word in text for word in forbidden)
     print('PASS: gaming cleanup, normal passthrough, saver entry/follow, visible apps, active roles, third-party scope, unknown-state refusal, zero hardware writes')
+
+# Exact candidate binding: no stale A1 target or wildcard kernel acceptance.
+release='4.14.180-Iron-VMAX-V4-A2'
+for filename in ('daemon.sh','customize.sh'):
+    content=(module/filename).read_text()
+    assert '[ "$(uname -r)" = "'+release+'" ]' in content, filename
+    assert '4.14.180-Iron-VMAX-V4-A1' not in content, filename
+print('PASS: both install and runtime gates target exact Alpha 2 release')

@@ -1,6 +1,6 @@
-VMAX Alpha 1 app-only profile companion (DIAGNOSTIC; not approved for installation).
+VMAX Alpha 2 app-only profile companion (DIAGNOSTIC; not approved for installation).
 Based on V1.3-beta. Requires a separately validated BakaSU/root setup on exact
-4.14.180-Iron-VMAX-V4-A1, nabu. No kernel image, CPU/GPU/governor/thermal/charger
+4.14.180-Iron-VMAX-V4-A2, nabu. No kernel image, CPU/GPU/governor/thermal/charger
 or display control.
 Normal: no app cleanup.
 Gaming: when Android Battery Saver is off and a recognized game is visible,

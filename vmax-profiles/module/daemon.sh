@@ -218,7 +218,7 @@ if [ "$TEST" -eq 1 ]; then
 fi
 # Exact release and Nabu runtime gate; V1/V2.1 remain untouched.
 [ "$(id -u)" = 0 ] || exit 1
-[ "$(uname -r)" = "4.14.180-Iron-VMAX-V4-A1" ] || { log "unsupported kernel; inactive"; exit 1; }
+[ "$(uname -r)" = "4.14.180-Iron-VMAX-V4-A2" ] || { log "unsupported kernel; inactive"; exit 1; }
 device=$(getprop ro.product.device)
 vendor_device=$(getprop ro.product.vendor.device)
 [ "$device" = nabu ] || [ "$vendor_device" = nabu ] || { log "unsupported device; inactive"; exit 1; }

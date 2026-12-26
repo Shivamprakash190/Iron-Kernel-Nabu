@@ -1,0 +1,45 @@
+name: VMAX Alpha 2 artifact and profile validation
+on:
+  push:
+    branches: [v4-vmax]
+    paths:
+      - '.github/workflows/iron-v4-vmax-alpha2-audit.yml'
+      - 'vmax-profiles/audit_kernel_artifacts.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51972740687
+          name: Iron-V4-VMAX-Alpha1-4.14-NOT-FLASHABLE
+          path: audit-inputs/a1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51977529354
+          name: Iron-V4-VMAX-Alpha2-BakaSU-4.14-NOT-FLASHABLE
+          path: audit-inputs/a2
+      - name: Audit kernel artifacts and configuration drift
+        run: python3 vmax-profiles/audit_kernel_artifacts.py
+      - name: Test Alpha 2 companion without device
+        run: |
+          set -eu
+          for f in vmax-profiles/module/*.sh; do sh -n "$f"; done
+          python3 vmax-profiles/test_profiles.py
+      - name: Upload audit report only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VMAX-Alpha2-offline-audit-NOT-FLASHABLE
+          path: vmax-artifact-audit.json
+          if-no-files-found: warn
