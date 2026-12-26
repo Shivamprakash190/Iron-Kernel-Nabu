@@ -1,0 +1,39 @@
+name: Iron Kernel V2.1 Alpha 16 vendor compatibility and safety gate
+on:
+  push:
+    branches: [v2.1-linux-6.18]
+    paths:
+      - '.github/workflows/iron-v21-alpha16-vendor-gate.yml'
+      - 'tools/nabu_alpha16_vendor_gate.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  vendor-gate-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download exact Alpha 9 kernel, DT and module manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha9-BakaSU-NOT-FLASHABLE
+          github-token: ${{ github.token }}
+          repository: Shivamprakash190/Iron-Kernel-Nabu
+          run-id: 51880147793
+          path: alpha9
+      - name: Reproduce static vendor and power audit
+        run: |
+          set -euo pipefail
+          mkdir -p alpha16-diagnostics
+          printf '%s\n' 'Audit reproduction only. Physical Android release BLOCKED. NOT FLASHABLE.' > alpha16-diagnostics/NOT-FLASHABLE.txt
+          python3 -m py_compile tools/nabu_alpha16_vendor_gate.py tools/nabu_alpha7_dt_probe.py
+          python3 tools/nabu_alpha16_vendor_gate.py --a9 alpha9 --out alpha16-diagnostics | tee alpha16-diagnostics/audit.log
+      - name: Upload reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-V2.1-Alpha16-VENDOR-GATE-NOT-FLASHABLE
+          path: alpha16-diagnostics/
+          if-no-files-found: warn
