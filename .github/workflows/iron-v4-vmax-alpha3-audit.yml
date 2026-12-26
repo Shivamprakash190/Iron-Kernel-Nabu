@@ -1,0 +1,100 @@
+name: VMAX Alpha 3 independent artifact audit
+on:
+  push:
+    branches: [v4-vmax]
+    paths:
+      - '.github/workflows/iron-v4-vmax-alpha3-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51988264895
+          name: VMAX-V4-A3-NOT-FLASHABLE
+          path: a3
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51977529354
+          name: Iron-V4-VMAX-Alpha2-BakaSU-4.14-NOT-FLASHABLE
+          path: a2
+      - name: Fetch pinned V1 reference (read-only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release download vB24-beta --repo Shivamprakash190/Iron-Kernel-Nabu --pattern IronFist-B24-Working-boot.img --dir ref
+      - name: Independently verify kernel and layout
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,struct,json
+          def only(root,name):
+              p=list(Path(root).rglob(name))
+              assert len(p)==1,(root,name,p)
+              return p[0]
+          def sha(data): return hashlib.sha256(data).hexdigest()
+          def read_cfg(root):
+              cfg={}
+              for line in only(root,'.config').read_text().splitlines():
+                  if line.startswith('CONFIG_') and '=' in line:
+                      k,v=line.split('=',1);cfg[k]=v
+                  elif line.startswith('# CONFIG_') and line.endswith(' is not set'):
+                      cfg[line.split()[1]]='n'
+              return cfg
+          a=only('a2','Image').read_bytes()
+          b=only('a3','Image').read_bytes()
+          assert sha(a)=='ee32f025ded301498fd23d04fee2048b089376bb8272580d6bc85851ae9ad313'
+          assert len(b)==39614976 and sha(b)=='6d159efe4fcc55fecba498b40cd7d9ecaf8f85f77e530240514ca4b096b98a8f'
+          assert only('a3','sha256.txt').read_text().split()[0]==sha(b)
+          assert b[56:60]==b'ARMd'
+          assert only('a3','kernel-release.txt').read_text().strip()=='4.14.180-VMAX-V4-A3'
+          assert only('a3','source-commit.txt').read_text().strip()=='1f9fa708d7f57bf5c4b62329c3129b47ac538af6'
+          assert only('a3','bakasu-commit.txt').read_text().strip()=='4ccbfff022d30158990098e915066f10dc273534'
+          a_cfg,b_cfg=read_cfg('a2'),read_cfg('a3')
+          allow={'CONFIG_'+x for x in ('LOCALVERSION','TCP_CONG_ADVANCED','TCP_CONG_BBR','TCP_CONG_WESTWOOD','DEFAULT_CUBIC','NET_SCH_FQ','IOSCHED_BFQ','CRYPTO_ZSTD','ZSTD_COMPRESS','ZSTD_DECOMPRESS','XXHASH','CRYPTO_ALGAPI','CRYPTO_ACOMP2','CRYPTO_LZ4')}
+          delta={k:[a_cfg.get(k,'n'),b_cfg.get(k,'n')] for k in sorted(a_cfg.keys()|b_cfg.keys()) if a_cfg.get(k,'n')!=b_cfg.get(k,'n')}
+          assert not (delta.keys()-allow),delta
+          for x in ('QCOM_KGSL','THERMAL','CPU_THERMAL','DEVFREQ_THERMAL','QPNP_FG_GEN4_NABU','QPNP_SMB5_NABU','CHARGER_LN8000','SECURITY_SELINUX','TOUCHSCREEN_NT36523_HOSTDL_SPI','TOUCHSCREEN_XIAOMI_TOUCHFEATURE','KSU','KSU_MANUAL_HOOK','TCP_CONG_BBR','TCP_CONG_WESTWOOD','NET_SCH_FQ','IOSCHED_BFQ','CRYPTO_ZSTD','CRYPTO_LZ4'):
+              assert b_cfg['CONFIG_'+x]=='y',x
+          assert b_cfg['CONFIG_DEFAULT_TCP_CONG']=='"cubic"'
+          assert b_cfg['CONFIG_DEFAULT_IOSCHED']=='"cfq"'
+          assert b_cfg['CONFIG_CMDLINE']=='"ramoops_memreserve=4M"'
+          symbols=only('a3','bakasu-symbols.txt').read_text().splitlines()
+          for x in ('ksu_handle_execveat','ksu_handle_post_execveat','ksu_handle_sys_reboot'):
+              assert any(line.split()[-1]==x for line in symbols if line.split()),x
+          ref=only('ref','IronFist-B24-Working-boot.img').read_bytes()
+          assert len(ref)==134217728 and sha(ref)=='700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63'
+          assert ref[:8]==b'ANDROID!' and struct.unpack_from('<I',ref,40)[0]==3
+          k,ram,_,header=struct.unpack_from('<4I',ref,8)
+          assert header==1580 and k>64 and ram>0
+          assert ref[-64:-60]==b'AVBf'
+          _,_,extent,vboff,vbsize=struct.unpack_from('>IIQQQ',ref,len(ref)-60)
+          align=lambda x:(x+4095)//4096*4096
+          assert 4096+align(k)+align(ram)<=extent<=vboff
+          assert ref[vboff:vboff+4]==b'AVB0' and vboff+vbsize<=len(ref)-64
+          end=4096+align(len(b))+align(ram)
+          assert end<len(ref)-64
+          report={'release':'4.14.180-VMAX-V4-A3','kernel_bytes':len(b),'kernel_sha256':sha(b),'config_delta':delta,'reference_partition_bytes':len(ref),'reference_avb_extent':extent,'candidate_payload_end_estimate':end,'fits_old_extent':end<=extent,'remaining_partition_bytes_before_metadata':len(ref)-end,'packaging_approved':False,'limitations':['No AVB signature transfer or repack. Partition capacity alone is not packaging approval.','No vendor_boot/DTBO module ABI comparison or device boot/root verification.']}
+          Path('vmax-a3-independent-audit.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps(report,indent=2))
+          if end>extent:
+              print('BLOCKED for old AVB extent reuse; a new validated layout would be required.')
+          print('PASS: artifact identity, allowlisted config delta, linked symbols and read-only sizing.')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VMAX-A3-independent-audit-NOT-FLASHABLE
+          path: vmax-a3-independent-audit.json
+          if-no-files-found: warn
