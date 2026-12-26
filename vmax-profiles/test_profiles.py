@@ -74,3 +74,7 @@ for filename in ('daemon.sh','customize.sh'):
     assert '[ "$(uname -r)" = "'+release+'" ]' in content, filename
     assert '4.14.180-Iron-VMAX-V4-A1' not in content, filename
 print('PASS: both install and runtime gates target exact Alpha 2 release')
+
+# Run the independently mocked, read-only status feature checks.
+import sys
+subprocess.run([sys.executable,str(Path(__file__).resolve().parent/'test_status.py')],check=True)

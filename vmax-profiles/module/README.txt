@@ -13,3 +13,10 @@ No app deletion. Force-stop can interrupt downloads, alerts, sync, alarms,
 and unsaved work. Reopening a stopped app may be required after normal mode.
 Unknown user/foreground/power status makes cleanup fail closed.
 No wake locks or repeated gaming cleanup. Off-device tests only.
+
+New: status.sh generates a one-shot read-only health report of profile mode,
+Android Battery Saver, reported battery percentage/temperature/status, external
+power, Android thermal severity and cleanup counters. It creates no files and
+runs no background sampler. Unknown fields remain unknown. After a separately
+validated install, root can run sh <module-directory>/status.sh. No FPS or
+battery-health prediction. Off-device tests only.
