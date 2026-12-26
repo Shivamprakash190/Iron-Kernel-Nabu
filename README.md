@@ -25,3 +25,9 @@ See sources.json for pinned references. The ArrowOS Nabu 4.14.180 baseline is a 
 - Hardware tested: no
 
 Android 10 is obsolete for security-sensitive use. The long-term target is learning and experimental bring-up, not a secure daily driver.
+
+## Vayu reference policy
+
+POCO X3 Pro (vayu globally, bhima in India) is included as a pinned SM8150 comparison source. Its common Qualcomm/kernel structure may help identify portable patches. The Nabu build must retain `vendor/xiaomi/nabu`, Nabu display/touch/camera/battery configuration, Nabu DT/DTBO and Nabu proprietary blobs. Vayu vendor blobs and device-specific partitions are not copied into IronOS Legacy.
+
+The preflight reports whether Nabu and Vayu share the expected `sm8150-common` base and verifies that Nabu still points to its own vendor tree. This is source analysis only; no Vayu or Nabu image is produced.
