@@ -33,10 +33,14 @@ def main():
         "dtb_in_boot_image": "BOARD_INCLUDE_DTB_IN_BOOTIMG := true" in board,
         "six_point_eighteen_used_for_android10": False,
     }
-    checks["all_required_checks_pass"] = all(
-        value for key, value in checks.items()
-        if key not in {"kernel_release"}
+    required_checks = (
+        "android10_kernel_family",
+        "nabu_kernel_source",
+        "boot_header_v3",
+        "page_size_4096",
+        "dtb_in_boot_image",
     )
+    checks["all_required_checks_pass"] = all(checks[key] for key in required_checks)
     report = {
         "status": "PASS" if checks["all_required_checks_pass"] else "BLOCKED",
         "decision": {
