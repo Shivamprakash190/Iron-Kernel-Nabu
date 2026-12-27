@@ -1,0 +1,65 @@
+name: VMAX A3 reference AVB read-only audit
+on:
+  push:
+    branches: [v4-vmax]
+    paths: ['.github/workflows/iron-v4-vmax-avb-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact reference boot and Android 13 AVB tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p inputs
+          gh release download vB24-beta --repo Shivamprakash190/Iron-Kernel-Nabu --pattern IronFist-B24-Working-boot.img --dir inputs
+          printf '%s\n' '700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63  inputs/IronFist-B24-Working-boot.img' | sha256sum -c -
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/LineageOS/android_external_avb/fcf79925eb230fd8b773bec492659025b3a3d1da/avbtool.py -o avbtool.py
+          test "$(git hash-object avbtool.py)" = da9d77002e3432291790ca3e497ee4df98d909f8
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51988264895
+          name: VMAX-V4-A3-NOT-FLASHABLE
+          path: candidate
+      - name: Inspect reference AVB metadata, signature and proposed payload sizing
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          python3 avbtool.py info_image --image inputs/IronFist-B24-Working-boot.img | tee reports/reference-avb-info.txt
+          set +e
+          python3 avbtool.py verify_image --image inputs/IronFist-B24-Working-boot.img > reports/reference-avb-verify.txt 2>&1
+          rc=$?
+          set -e
+          printf '%s\n' "$rc" > reports/reference-avb-verify-exit-code.txt
+          cat reports/reference-avb-verify.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib,struct,json
+          paths=list(Path('candidate').rglob('Image'))
+          assert len(paths)==1,paths
+          image=paths[0].read_bytes()
+          assert hashlib.sha256(image).hexdigest()=='6d159efe4fcc55fecba498b40cd7d9ecaf8f85f77e530240514ca4b096b98a8f'
+          boot=Path('inputs/IronFist-B24-Working-boot.img').read_bytes()
+          assert boot[:8]==b'ANDROID!' and boot[-64:-60]==b'AVBf'
+          k,r,_,h=struct.unpack_from('<4I',boot,8)
+          assert h==1580
+          _,_,extent,offset,size=struct.unpack_from('>IIQQQ',boot,len(boot)-60)
+          align=lambda n:(n+4095)//4096*4096
+          proposed=4096+align(len(image))+align(r)
+          report={'reference_partition_bytes':len(boot),'reference_kernel_bytes':k,'reference_ramdisk_bytes':r,'reference_avb_extent':extent,'reference_vbmeta_offset':offset,'reference_vbmeta_size':size,'candidate_payload_end_estimate':proposed,'old_extent_reusable':False,'reference_verify_exit_code':int(Path('reports/reference-avb-verify-exit-code.txt').read_text()),'test_image_approved':False,'limitations':['Original verification alone does not establish device bootloader trust or signing authority.','No test boot artifact, signature or partition change created.','Candidate cannot reuse reference AVB signature.','Device reported locked; recovery access does not prove unlocked bootloader.']}
+          Path('reports/avb-layout.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VMAX-A3-AVB-metadata-NOT-FLASHABLE
+          path: reports/
+          if-no-files-found: warn
