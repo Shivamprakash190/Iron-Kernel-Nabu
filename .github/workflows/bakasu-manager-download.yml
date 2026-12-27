@@ -1,0 +1,35 @@
+name: Verify official BakaSU Manager v1.0.0
+on:
+  push:
+    branches: [crdroid-nabu-bakasu]
+    paths: [.github/workflows/bakasu-manager-download.yml]
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify upstream release assets against GitHub SHA256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Baka-SU/BakaSU/releases/tags/v1.0.0 > release.json
+          jq -r '.assets[]|[.name,.digest]|@tsv' release.json
+          mkdir verified
+          jq -r '.assets[]|select(.name|endswith(".apk"))|[.name,.digest,.browser_download_url]|@tsv' release.json |
+          while IFS=$'\t' read -r name digest url; do
+            [[ "$name" != */* && "$name" == *.apk ]] || exit 1
+            [[ "$url" == https://github.com/Baka-SU/BakaSU/releases/download/v1.0.0/* ]]
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            curl -fsSL --retry 2 --proto '=https' "$url" -o "verified/$name"
+            echo "${digest#sha256:}  verified/$name" | sha256sum -c -
+            echo "$url"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-bakasu-manager
+          path: verified/*.apk
+          if-no-files-found: error
+          retention-days: 1
