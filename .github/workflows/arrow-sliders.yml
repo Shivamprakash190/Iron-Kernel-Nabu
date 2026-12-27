@@ -1,0 +1,61 @@
+name: Iron Sliders for ArrowOS 13
+on:
+  push:
+    branches: [arrow-qs-sliders]
+    paths: ['sliders/**', '.github/workflows/arrow-sliders.yml']
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile, sign and verify test APK
+        working-directory: sliders
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          J="$ANDROID_HOME/platforms/android-35/android.jar"
+          if [[ ! -f "$J" || ! -x "$BT/d8" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          export PATH="$BT:$PATH"
+          mkdir -p res/{drawable,values} assets gen classes dex stubs
+          echo dev.iron.sliders.Hook > assets/xposed_init
+          echo '<resources><string-array name="scope"><item>com.android.systemui</item></string-array></resources>' > res/values/scope.xml
+          echo '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#ffb2c9ec" android:pathData="M2,6h12v4H2z M15,4h2v8h-2z M18,6h4v4h-4z M2,14h5v4H2z M8,12h2v8H8z M11,14h11v4H11z"/></vector>' > res/drawable/controls.xml
+          aapt2 compile --dir res -o res.zip
+          aapt2 link -o raw.apk -I "$J" --manifest AndroidManifest.xml --java gen -A assets --version-code 1 --version-name 1.0-beta res.zip
+          # Compile-only Xposed ABI. LSPosed supplies the real classes at runtime.
+          X=de.robv.android.xposed
+          echo "package $X; public interface IXposedHookLoadPackage { void handleLoadPackage($X.callbacks.XC_LoadPackage.LoadPackageParam p) throws Throwable; }" > /tmp/IXposedHookLoadPackage.java
+          echo "package $X.callbacks; public abstract class XC_LoadPackage {public static final class LoadPackageParam {public String packageName;public ClassLoader classLoader;}}" >/tmp/XC_LoadPackage.java
+          echo "package $X; public abstract class XC_MethodHook {public XC_MethodHook(){} public class Unhook {} public static final class MethodHookParam {public Object thisObject; public Object[] args;public boolean hasThrowable(){return false;}} protected void afterHookedMethod(MethodHookParam param)throws Throwable{}}" >/tmp/XC_MethodHook.java
+          echo "package $X; public final class XposedBridge {public static XC_MethodHook.Unhook hookMethod(java.lang.reflect.Member m,XC_MethodHook h){return null;} public static void log(Throwable t){}}" >/tmp/XposedBridge.java
+          javac --release 8 -d stubs /tmp/{IXposedHookLoadPackage,XC_LoadPackage,XC_MethodHook,XposedBridge}.java
+          jar cf stubs.jar -C stubs .
+          javac --release 8 -encoding UTF-8 -cp "$J:stubs.jar" -d classes *.java gen/dev/iron/sliders/R.java
+          jar cf app.jar -C classes .
+          d8 --min-api 33 --lib "$J" --classpath stubs.jar --output dex app.jar
+          zip -jq raw.apk dex/classes.dex
+          zipalign -f 4 raw.apk aligned.apk
+          PASS=$(openssl rand -hex 20)
+          export PASS
+          keytool -genkeypair -alias test -keystore /tmp/iron.p12 -storepass:env PASS -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Iron Sliders Test"
+          apksigner sign --ks /tmp/iron.p12 --ks-pass env:PASS --out Iron-Sliders-Arrow13.apk aligned.apk
+          apksigner verify --verbose Iron-Sliders-Arrow13.apk
+          aapt dump badging Iron-Sliders-Arrow13.apk
+          unzip -p Iron-Sliders-Arrow13.apk assets/xposed_init | grep -Fx dev.iron.sliders.Hook
+          sha256sum Iron-Sliders-Arrow13.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Iron-Sliders-Arrow13
+          path: sliders/Iron-Sliders-Arrow13.apk
+          if-no-files-found: error
