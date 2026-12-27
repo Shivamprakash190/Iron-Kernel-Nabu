@@ -1,0 +1,168 @@
+name: crDroid Nabu BakaSU A1
+on:
+  push:
+    branches: [crdroid-nabu-bakasu]
+    paths: ['crdroid/**', '.github/workflows/crdroid-bakasu.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/crdroid-nabu-bakasu'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      SOURCE: f3f07e3a41785202e990bcd87e6087264fe31d96
+      BAKASU_REF: 4ccbfff022d30158990098e915066f10dc273534
+      KBUILD_BUILD_USER: Iron
+      KBUILD_BUILD_HOST: Nabu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify stock configuration and fetch exact kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d crdroid/nabu.config.xz.b64 | xz -d > stock.config
+          echo 'ecec61d1dfc9029e655d92f58231e0beb55e4a5f371583c2137c0d2185329607  stock.config' | sha256sum -c -
+          git init kernel
+          git -C kernel fetch --depth=1 https://github.com/crdroidandroid/android_kernel_xiaomi_sm8150.git "$SOURCE"
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = "$SOURCE"
+      - name: Integrate pinned BakaSU source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd kernel
+          git clone https://github.com/Baka-SU/BakaSU.git KernelSU
+          git -C KernelSU checkout --detach "$BAKASU_REF"
+          test "$(git -C KernelSU rev-parse HEAD)" = "$BAKASU_REF"
+          git -C KernelSU rev-parse HEAD > ../bakasu-commit.txt
+          test ! -e drivers/kernelsu
+          ln -s ../KernelSU/kernel drivers/kernelsu
+          printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+      - name: Disable BakaSU preinit for boot diagnosis
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYFIX'
+          from pathlib import Path
+          p = Path('kernel/KernelSU/kernel/tools/code_generation/code_generation.mk')
+          s = p.read_text()
+          old = 'include $(KSU_SRC)/tools/code_generation/preinit_runner/preinit_runner.mk'
+          assert s.count(old) == 1, 'Unexpected BakaSU code generation rules'
+          p.write_text(s.replace(old, 'ccflags-y += -DKSU_NO_PREINIT'))
+          PYFIX
+          git -C kernel/KernelSU diff --check
+          git -C kernel/KernelSU diff > bakasu-compatibility.patch
+      - name: Apply manual hooks for crDroid 4.14
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('kernel')
+          def once(s, old, new):
+              assert s.count(old) == 1, repr(old)
+              return s.replace(old, new, 1)
+          def guard(code):
+              return '#ifdef CONFIG_KSU_MANUAL_HOOK\n' + code + '\n#endif\n'
+          def edit_func(s, sig, transform):
+              start = s.index('\n' + sig) + 1
+              end = s.index('\n}', start) + 2
+              return s[:start] + transform(s[start:end]) + s[end:]
+          p = root / 'fs/stat.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE4(newfstatat,'
+          marker = '#if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)'
+          decl = guard('extern int ksu_handle_stat(int *, const char __user **, int *);\nextern void ksu_handle_newfstat_ret(unsigned int *, struct stat __user **);\n#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\nextern void ksu_handle_fstat64_ret(unsigned long *, struct stat64 __user **);\n#endif')
+          s = once(s, marker, decl + '\n' + marker)
+          for sig in ('SYSCALL_DEFINE4(newfstatat,', 'SYSCALL_DEFINE4(fstatat64,'):
+              s = edit_func(s, sig, lambda b: once(b, '\terror = vfs_fstatat(', guard('\tksu_handle_stat(&dfd, &filename, &flag);') + '\terror = vfs_fstatat('))
+          for sig, hook in [('SYSCALL_DEFINE2(newfstat,','ksu_handle_newfstat_ret'),('SYSCALL_DEFINE2(fstat64,','ksu_handle_fstat64_ret')]:
+              s = edit_func(s, sig, lambda b: once(b, '\treturn error;', guard(f'\t{hook}(&fd, &statbuf);') + '\treturn error;'))
+          p.write_text(s)
+          p = root / 'fs/open.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE3(faccessat,'
+          s = edit_func(s, sig, lambda b: once(b, '\tif (mode & ~S_IRWXO)', guard('\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);') + '\tif (mode & ~S_IRWXO)'))
+          s = once(s, sig, guard('extern int ksu_handle_faccessat(int *, const char __user **, int *, int *);') + '\n' + sig)
+          p.write_text(s)
+          p = root / 'fs/exec.c'
+          s = p.read_text()
+          sig = 'static int __do_execve_file('
+          def exec_hook(b):
+              marker = '\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n'
+              b = once(b, marker, marker + '\n' + guard('\tif (filename && !file)\n\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);'))
+              marker = '\tif (filename)\n\t\tputname(filename);'
+              assert b.count(marker) == 2
+              return b.replace(marker, guard('\tif (filename && !file)\n\t\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);') + marker)
+          s = edit_func(s, sig, exec_hook)
+          s = once(s, sig, guard('extern int ksu_handle_execveat(int *, struct filename **, void *, void *, int *);\nextern int ksu_handle_post_execveat(int *, struct filename **, void *, void *, int *, int *);') + '\n' + sig)
+          p.write_text(s)
+          p = root / 'kernel/reboot.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE4(reboot,'
+          s = edit_func(s, sig, lambda b: once(b, '\tint ret = 0;\n', '\tint ret = 0;\n\n' + guard('\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);')))
+          s = once(s, sig, guard('extern int ksu_handle_sys_reboot(int, int, unsigned int, void __user **);') + '\n' + sig)
+          p.write_text(s)
+          print('BakaSU manual hook source edits applied.')
+          PY
+          git -C kernel diff --check
+          git -C kernel diff > crdroid.patch
+      - name: Install dependencies
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y --no-install-recommends \
+            clang-18 lld-18 llvm-18 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi bc bison flex \
+            libssl-dev libelf-dev libncurses-dev device-tree-compiler ccache curl xxd
+      - name: Configure and compile kernel only
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          clang --version | tee compiler.txt
+          cd kernel
+          mkdir -p out
+          cp ../stock.config out/.config
+          scripts/config --file out/.config \
+            -e KSU -e KSU_MANUAL_HOOK -d KSU_TRACEPOINT_HOOK -d KSU_SUSFS \
+            -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK -e KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
+            -e KSU_MANUAL_HOOK_AUTO_INPUT_HOOK -e KALLSYMS -e KALLSYMS_ALL \
+            -d KSU_DEBUG -d KSU_DISABLE_MANAGER -d KSU_DISABLE_POLICY
+          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- SHELL=/bin/bash)
+          make "${args[@]}" olddefconfig 2>&1 | tee ../config.log
+          scripts/diffconfig ../stock.config out/.config | tee ../changes.txt
+          for opt in KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
+            grep -Fx "CONFIG_${opt}=y" out/.config
+          done
+          if grep -Eq '^CONFIG_(KSU_SUSFS|KSU_TRACEPOINT_HOOK|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY|KSU_DEBUG)=[ym]' out/.config; then exit 1; fi
+          grep -qx CONFIG_MACH_XIAOMI_NABU=y out/.config
+          grep -qx CONFIG_SECURITY_SELINUX=y out/.config
+          make "${args[@]}" -j"$(nproc)" fs/stat.o fs/open.o fs/exec.o kernel/reboot.o init/version.o security/selinux/avc.o 2>&1 | tee ../hooks.log
+          make "${args[@]}" -j"$(nproc)" drivers/kernelsu/ 2>&1 | tee ../bakasu.log
+          make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee ../build.log
+          grep -w ksu_handle_execveat out/System.map
+          make "${args[@]}" -s kernelrelease | tee ../release.txt
+          gzip -n -c out/arch/arm64/boot/Image > ../Image.gz
+          gzip -t ../Image.gz
+          cd ..
+          sha256sum Image.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crDroid-Nabu-BakaSU-A1-NOT-FLASHABLE
+          include-hidden-files: true
+          path: |
+            *.txt
+            *.log
+            *.patch
+            kernel/out/.config
+            Image.gz
+            SHA256SUMS
