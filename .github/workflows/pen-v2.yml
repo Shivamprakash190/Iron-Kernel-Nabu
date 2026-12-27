@@ -1,0 +1,187 @@
+name: Iron MIUI Smart Pen
+on:
+  push:
+    branches: [miui-smart-pen-v2]
+    paths: ['.github/workflows/pen-v2.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Generate MIUI companion
+        run: |
+          set -eu
+          mkdir -p src/com/ironfist/pen build/classes build/dex
+          cat > AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ironfist.pen.miuiv2" android:versionCode="2" android:versionName="2.0-test">
+          <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30"/>
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+          <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+          <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+          <application android:label="Iron Smart Pen V2" android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@android:drawable/ic_menu_edit" android:allowBackup="false">
+          <activity android:name="com.ironfist.pen.MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+          <receiver android:name="com.ironfist.pen.MainActivity$Boot" android:exported="false"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
+          <service android:name="com.ironfist.pen.MainActivity$Monitor" android:exported="false"/>
+          </application></manifest>
+          END
+          cat > src/com/ironfist/pen/MainActivity.java <<'END'
+          package com.ironfist.pen;
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.provider.Settings;
+          import android.net.Uri;
+          import java.io.*;
+          public class MainActivity extends Activity {
+           static final int GREEN=0xff82efd2, WHITE=0xfff4fafb, MUTED=0xffb3c5cf;
+           static volatile String status="Monitoring off";
+           static int dp(Context c,int x){return Math.round(x*c.getResources().getDisplayMetrics().density);}
+           static GradientDrawable bg(Context c,int color,int rad){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(c,rad));return d;}
+           static SharedPreferences prefs(Context c){return c.getSharedPreferences("monitor",0);}
+           static void start(Context c){c.startForegroundService(new Intent(c,Monitor.class));}
+           public static class Boot extends BroadcastReceiver {
+            public void onReceive(Context c,Intent i){if(Intent.ACTION_BOOT_COMPLETED.equals(i.getAction())&&prefs(c).getBoolean("on",false))start(c);}
+           }
+           TextView live; Button overlay; LinearLayout box;
+           Handler main=new Handler(Looper.getMainLooper());
+           Runnable tick=new Runnable(){public void run(){live.setText(status);main.postDelayed(this,1500);}};
+           TextView label(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(this,10),0,dp(this,10));box.addView(t);return t;}
+           Button action(String s,boolean primary,View.OnClickListener click){
+            Button b=new Button(this);b.setAllCaps(false);b.setText(s);b.setTextColor(primary?0xff102529:WHITE);b.setBackground(bg(this,primary?GREEN:0xff233c47,16));b.setOnClickListener(click);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(this,52));lp.topMargin=dp(this,12);box.addView(b,lp);return b;
+           }
+           public void onCreate(Bundle b){super.onCreate(b);getWindow().setStatusBarColor(0xff0c1c26);
+            ScrollView sv=new ScrollView(this);sv.setBackgroundColor(0xff0c1c26);
+            box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);int p=dp(this,26);box.setPadding(p,p,p,p);sv.addView(box);setContentView(sv);
+            label("IRON     /     NABU                                     V2",13,GREEN);
+            label("Smart Pen",36,WHITE).setTypeface(Typeface.DEFAULT_BOLD);
+            live=label(status,23,GREEN);
+            label("Start once to resume monitoring after reboot. Stop turns off automatic startup. Allow root if requested for battery readings.",16,MUTED);
+            action("Start monitoring",true,v->{prefs(this).edit().putBoolean("on",true).apply();start(this);});
+            overlay=action("Allow floating animation",false,v->{if(Settings.canDrawOverlays(this))preview();else try{startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName())));}catch(Exception e){Toast.makeText(this,"Enable display over other apps in Settings",1).show();}});
+            action("Stop monitoring",false,v->{prefs(this).edit().putBoolean("on",false).apply();stopService(new Intent(this,Monitor.class));});
+            label("The battery card disappears when you remove the pen. A quiet service notice keeps monitoring available. Low battery alerts start at 15% when the pen reports its level.",15,MUTED);
+           }
+           void preview(){bubble(getApplicationContext(),"Preview  ·  82%");}
+           protected void onResume(){super.onResume();overlay.setText(Settings.canDrawOverlays(this)?"Preview animation":"Allow floating animation");main.post(tick);}
+           protected void onPause(){main.removeCallbacks(tick);super.onPause();}
+           static View current;
+           static void hide(Context c){View old=current;current=null;if(old!=null)try{c.getSystemService(WindowManager.class).removeViewImmediate(old);}catch(Exception ignored){}}
+           static void bubble(Context c,String msg){
+            if(!Settings.canDrawOverlays(c)||!c.getSystemService(PowerManager.class).isInteractive()||c.getSystemService(KeyguardManager.class).isKeyguardLocked())return;
+            hide(c);
+            LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER);row.setBackground(bg(c,0xf513252e,36));row.setElevation(dp(c,10));row.setPadding(dp(c,17),dp(c,13),dp(c,22),dp(c,13));
+            View icon=new View(c){protected void onDraw(Canvas canvas){
+             Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);float w=getWidth();p.setColor(GREEN);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(w*.07f);canvas.drawCircle(w*.5f,w*.5f,w*.44f,p);
+             p.setColor(WHITE);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeWidth(w*.105f);canvas.drawLine(w*.34f,w*.66f,w*.66f,w*.34f,p);
+            }};
+            row.addView(icon,dp(c,36),dp(c,36));TextView t=new TextView(c);t.setText("Smart Pen\n"+msg);t.setTextSize(15);t.setTextColor(WHITE);t.setPadding(dp(c,12),0,0,0);row.addView(t);
+            WindowManager.LayoutParams lp=new WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,PixelFormat.TRANSLUCENT);
+            lp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;lp.y=dp(c,18);lp.alpha=.78f;
+            try{row.setAlpha(0);row.setTranslationY(-dp(c,36));row.setScaleX(.82f);row.setScaleY(.82f);c.getSystemService(WindowManager.class).addView(row,lp);current=row;
+            row.animate().alpha(1).translationY(0).scaleX(1).scaleY(1).setDuration(380).setInterpolator(new android.view.animation.OvershootInterpolator(.8f)).start();
+            row.postDelayed(()->{if(current==row)row.animate().alpha(0).translationY(-dp(c,28)).setDuration(250).withEndAction(()->{if(current==row)hide(c);}).start();},3400);}catch(Exception ignored){}
+           }
+          static class Pen {
+           boolean attached,low,alert,fresh; int last=-1;
+           String sample(int a,int b,int state,int level){
+            alert=false;fresh=false;
+            if(a==1 && b==1){attached=false;last=-1;return "Pen detached";}
+            if(a!=0 && b!=0 && state!=4)return "Waiting for sensor data";
+            fresh=!attached;attached=true;
+            if(state==4 && level>=0 && level<=100){
+             last=level;
+             if(level>15)low=false;
+             if(level<=15&&!low){low=true;alert=true;}
+             return level==100?"100%  ·  Fully charged":level+"%  ·  Charging";
+            }
+            return last<0?"Attached  ·  Checking battery":"Last reading  ·  "+last+"%";
+           }
+          }
+          public static class Monitor extends Service {
+           static final String D="/sys/class/power_supply/",H=D+"idt/reverse_chg_hall",W=D+"wireless/reverse_pen_";
+           static final String[] paths={H+"3",H+"4",W+"chg_state",W+"soc",D+"idt/reverse_pen_soc"};
+           volatile boolean done;volatile java.lang.Process proc; Thread worker;NotificationManager nm;
+           Handler main=new Handler(Looper.getMainLooper());Pen pen=new Pen();String shown="";boolean animate;
+           public IBinder onBind(Intent i){return null;}
+           static int num(String s){try{return Integer.parseInt(s.trim());}catch(Exception e){return -1;}}
+           static int read(String path){try(BufferedReader r=new BufferedReader(new FileReader(path))){return num(r.readLine());}catch(Exception e){return -1;}}
+           Notification notice(String channel,String msg){
+            PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
+            return new Notification.Builder(this,channel).setSmallIcon(android.R.drawable.ic_menu_edit).setContentTitle(channel.equals("low")?"Low pen battery":"Smart Pen").setContentText(msg).setContentIntent(pi).setOngoing(!channel.equals("low")).setOnlyAlertOnce(true).setShowWhen(false).build();}
+           public void onCreate(){super.onCreate();nm=getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel("service","Background monitoring",NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel("battery","Pen battery",NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel("low","Low pen battery",NotificationManager.IMPORTANCE_HIGH));
+            status="Checking pen sensors";startForeground(80,notice("service","Monitoring attachments"));
+            worker=new Thread(this::monitor);worker.start();}
+           void render(int[] x){
+            if(done)return;
+            int val=x[3]>=0&&x[3]<=100?x[3]:x[4];
+            status=pen.sample(x[0],x[1],x[2],val);
+            if(!pen.attached){nm.cancel(81);nm.cancel(82);shown="";animate=false;hide(this);return;}
+            if(pen.fresh)animate=true;
+            if(!shown.equals(status)){nm.notify(81,notice("battery",status));shown=status;}
+            if(animate&&pen.last>=0){bubble(this,status);animate=false;}
+            if(pen.alert)nm.notify(82,notice("low",pen.last+"% remaining"));
+            if(pen.last>15)nm.cancel(82);
+           }
+           void monitor(){
+            try{
+             boolean root=read(paths[0])<0||read(paths[1])<0||read(paths[2])<0||read(paths[3])<0;
+             BufferedReader reader=null;OutputStream os=null;
+             if(root){
+              status="Allow root for pen sensors";
+              String cmd="while read request; do for f in "+String.join(" ",paths)+"; do v=-1; if [ -r \"$f\" ]; then read -r v < \"$f\"; fi; echo \"$v\" || exit; done; done";
+              proc=new ProcessBuilder("su","-c",cmd).start();if(done)return;
+              reader=new BufferedReader(new InputStreamReader(proc.getInputStream()));os=proc.getOutputStream();}
+             int cycle=0;
+             while(!done){
+              int[] x=new int[5];
+              if(root){os.write(10);os.flush();}
+              for(int i=0;i<5;i++){if(root){String line=reader.readLine();if(line==null)throw new IOException();x[i]=num(line);}else x[i]=read(paths[i]);}
+              main.post(()->render(x));
+              boolean screen=getSystemService(PowerManager.class).isInteractive();
+              long delay=screen?((x[0]==0||x[1]==0)&&x[2]!=4&&cycle<3?1200:4000):30000;
+              cycle=x[0]==1&&x[1]==1?0:cycle+1;
+              Thread.sleep(delay);
+             }
+            }catch(Exception e){main.post(()->{if(!done){status="Check root access and tap Start again";nm.cancel(81);nm.notify(80,notice("service",status));}});}
+            finally{if(proc!=null){try{proc.getOutputStream().close();}catch(Exception ignored){}proc.destroy();}}
+           }
+           public int onStartCommand(Intent i,int f,int id){if(worker!=null&&!worker.isAlive()){worker=new Thread(this::monitor);worker.start();}return START_STICKY;}
+           public void onDestroy(){done=true;worker.interrupt();if(proc!=null)proc.destroy();hide(this);nm.cancel(81);nm.cancel(82);status="Monitoring off";stopForeground(true);super.onDestroy();}
+          }
+          }
+          END
+      - name: Build and sign APK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          PLATFORM=$(find "$SDK/platforms" -maxdepth 2 -name android.jar | sort -V | tail -1)
+          BT=$(find "$SDK/build-tools" -maxdepth 2 -name aapt2 | sort -V | tail -1 | xargs dirname)
+          test -f "$PLATFORM"
+          test -x "$BT/d8"
+          test -x "$BT/apksigner"
+          javac -encoding UTF-8 -source 8 -target 8 -cp "$PLATFORM" -d build/classes src/com/ironfist/pen/MainActivity.java
+          "$BT/d8" --min-api 26 --lib "$PLATFORM" --output build/dex $(find build/classes -name '*.class')
+          "$BT/aapt2" link -I "$PLATFORM" --manifest AndroidManifest.xml -o build/unsigned.apk
+          (cd build/dex && zip -j ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
+          keytool -genkeypair -keystore build/test-key.jks -storepass android -keypass android -alias ironfist -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=IronFist Pen Test"
+          "$BT/apksigner" sign --ks build/test-key.jks --ks-pass pass:android --key-pass pass:android --out Iron-Smart-Pen-MIUI-v2.apk build/aligned.apk
+          "$BT/apksigner" verify --verbose Iron-Smart-Pen-MIUI-v2.apk
+          "$BT/aapt2" dump badging Iron-Smart-Pen-MIUI-v2.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-Smart-Pen-MIUI-v2-APK
+          path: Iron-Smart-Pen-MIUI-v2.apk
+          if-no-files-found: error
+          
