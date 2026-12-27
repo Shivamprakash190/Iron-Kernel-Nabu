@@ -50,7 +50,7 @@ jobs:
            static ExecutorService pool=Executors.newCachedThreadPool();
            static void show(String m){message=m;ui.post(()->{if(home!=null)home.refresh();});}
            static void toast(String m){ui.post(()->{if(home!=null)Toast.makeText(home,m,Toast.LENGTH_LONG).show();});}
-           LinearLayout box,pair,tools,controls;TextView status,local,found,incoming;EditText addr,note;Button mir,alerts;ImageView view;
+           Link fileOwner,castOwner; LinearLayout box,pair,tools,controls;TextView status,local,found,incoming;EditText addr,note;Button mir,alerts;ImageView view;
            Hid hid; AlertDialog decision; String resolved;
            int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
            GradientDrawable bg(int c,int r){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(dp(r));return d;}
@@ -85,14 +85,14 @@ jobs:
             addr=field(pair,"Host IP address");addr.setSingleLine(true);
             button(pair,"Join host",false,v->{String ip=addr.getText().toString().trim();if(!ip.matches("[0-9]{1,3}([.][0-9]{1,3}){3}"))toast("Enter an IPv4 address");else begin(ip);});
             tools=area(box,true);label(tools,"Send to paired device",20,TXT);
-            button(tools,"Choose a file",true,v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),10));
+            button(tools,"Choose a file",true,v->{fileOwner=link;startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),10);});
             note=field(tools,"Paste or type a message");note.setMaxLines(5);
-            button(tools,"Send text",false,v->{Link l=link;String t=note.getText().toString();if(l!=null&&!t.isEmpty()&&t.length()<=16000){l.send(2,t);note.setText("");}else toast("Enter up to 16,000 characters");});
+            button(tools,"Send text",false,v->{Link l=link;String t=note.getText().toString();if(l!=null&&l.ready&&!t.isEmpty()&&t.length()<=16000){l.send(2,t);note.setText("");}else toast("Enter up to 16,000 characters");});
             incoming=label(tools,"",16,TXT);incoming.setTextIsSelectable(true);
             button(tools,"Copy received text",false,v->{if(incoming.length()>0)getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Iron Connect",incoming.getText()));});
-            mir=button(tools,"Share my screen",false,v->{Link l=link;if(l==null)return;if(l.proj!=null)l.stopCast();else startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),11);});
+            mir=button(tools,"Share my screen",false,v->{Link l=link;if(l==null)return;if(l.proj!=null)l.stopCast();else {castOwner=l;startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),11);}});
             alerts=button(tools,"Share app notification names",false,v->toggleAlerts());
-            label(tools,"Screen sharing is view-only. Notifications share app names only. Disconnect to end sharing.",14,MUTED);
+            label(tools,"For pointer control, connect Bluetooth before viewing. Notifications share app names only. Disconnect to end sharing.",14,MUTED);
             button(box,"Disconnect",false,v->{stopDiscovery();if(link!=null)link.close("Disconnected");else show("Ready to pair");});
             controls=area(box,true);label(controls,"Bluetooth remote",21,TXT);label(controls,"Pair in Bluetooth settings first. Use this device as a keyboard and trackpad. Works separately from Wi-Fi.",15,MUTED);
             hid=new Hid(this);hid.build(controls);
@@ -103,13 +103,14 @@ jobs:
             .setPositiveButton("Continue",(d,w)->{if(link!=l)return;if(Alerts.active){l.alert=true;refresh();}else startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));}).setNegativeButton("Cancel",null).show();}
            void refresh(){
             status.setText(message);Link l=link;pair.setVisibility(l==null?0:8);tools.setVisibility(l!=null&&l.ready?0:8);
-            if(l==null){incoming.setText("");if(decision!=null)decision.dismiss();if(screen!=null)screen.dismiss();}
+            if(l!=null&&l.ready)incoming.setText(l.lastText);
+            if(l==null){incoming.setText("");note.setText("");if(decision!=null)decision.dismiss();if(screen!=null)screen.dismiss();}
             mir.setText(l!=null&&l.proj!=null?"Stop sharing screen":"Share my screen");alerts.setText(l!=null&&l.alert?"Stop sharing alerts":"Share app notification names");
            }
            protected void onResume(){super.onResume();home=this;local.setText("This device  ·  "+ip());refresh();if(link!=null)link.prompt();}
            protected void onDestroy(){stopDiscovery();hid.stop();if(home==this){home=null;if(link!=null)link.close("Disconnected");}super.onDestroy();}
            protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);Link l=link;if(l==null||!l.ready||result!=RESULT_OK||data==null)return;
-            if(req==10&&data.getData()!=null)l.offer(data.getData());if(req==11)l.cast(data);}
+            if(req==10&&l==fileOwner&&data.getData()!=null)l.offer(data.getData());if(req==11&&l==castOwner)l.cast(data);}
            static String ip(){try{for(NetworkInterface n:Collections.list(NetworkInterface.getNetworkInterfaces()))for(InetAddress a:Collections.list(n.getInetAddresses()))if(a instanceof Inet4Address&&a.isSiteLocalAddress())return a.getHostAddress();}catch(Exception ignored){}return "Check Wi-Fi settings";}
            void begin(String ip){stopDiscovery();if(link==null)startForegroundService(new Intent(this,Link.class).putExtra("ip",ip));}
            static final String TYPE="_ironlink._tcp.";
@@ -129,7 +130,11 @@ jobs:
            }
            Dialog screen;
            void frame(Bitmap b){if(b==null){if(screen!=null)screen.dismiss();return;}
-            if(screen==null||!screen.isShowing()){screen=new Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);view=new ImageView(this);view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setOnClickListener(v->screen.dismiss());screen.setContentView(view);screen.setOnDismissListener(d->{if(link!=null&&link.ready)link.send(13,"");});screen.show();toast("Tap the screen to stop viewing");}
+            if(screen==null||!screen.isShowing()){screen=new Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);view=new ImageView(this);view.setScaleType(ImageView.ScaleType.FIT_CENTER);FrameLayout root=new FrameLayout(this);root.addView(view,new FrameLayout.LayoutParams(-1,-1));
+            LinearLayout row=new LinearLayout(this);row.setOrientation(0);row.setGravity(Gravity.CENTER);row.setPadding(dp(6),0,dp(6),0);row.setBackground(bg(0xce14283b,16));
+            Button end=new Button(this);end.setText("End view");end.setOnClickListener(v->screen.dismiss());row.addView(end);
+            if(hid.host!=null){Button mouse=new Button(this);mouse.setText("Trackpad off");mouse.setOnClickListener(v->{boolean on=!mouse.isSelected();mouse.setSelected(on);mouse.setText(on?"Trackpad on":"Trackpad off");view.setOnTouchListener(on?hid.touch:null);});row.addView(mouse);}
+            root.addView(row,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END));screen.setContentView(root);screen.setOnDismissListener(d->{if(link!=null&&link.ready)link.send(13,"");});screen.show();}
             view.setImageBitmap(b);}
            public static class Alerts extends NotificationListenerService{
             static volatile boolean active;
@@ -139,7 +144,7 @@ jobs:
              try{String s=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(n.getPackageName(),0)).toString();l.send(11,s);}catch(Exception ignored){}}
            }
            public static class Link extends Service {
-            volatile boolean done,ready,alert; volatile SSLServerSocket server; volatile SSLSocket sock;volatile Wire w;
+            volatile boolean done,ready,alert;long nextUpdate=0; volatile SSLServerSocket server; volatile SSLSocket sock;volatile Wire w;
             NsdManager.RegistrationListener reg;volatile String code,offerName;volatile long size;volatile Uri incoming,outgoing;volatile Wire.Sink sink;volatile String lastText="";
             volatile MediaProjection proj;VirtualDisplay vd;ImageReader reader; HandlerThread video;volatile boolean awaiting;
             final ExecutorService tx=Executors.newSingleThreadExecutor();
@@ -186,7 +191,7 @@ jobs:
             }
             CountDownLatch approved=new CountDownLatch(1);
             void prompt(){Home h=home;if(h==null||done||h.isFinishing()||h.decision!=null&&h.decision.isShowing())return;
-             if(code!=null&&approved.getCount()>0){
+             if(code!=null&&w!=null&&approved.getCount()>0){
               h.decision=new AlertDialog.Builder(h).setTitle(code).setMessage("Check that both devices show this exact code before connecting. Reject unexpected requests.")
                .setPositiveButton("Codes match",(d,i)->{tx.execute(()->{try{w.send(1,new byte[]{1});approved.countDown();}catch(Exception e){close("Pairing failed");}});})
                .setNegativeButton("Reject",(d,i)->close("Rejected")).setCancelable(false).show();
@@ -194,7 +199,7 @@ jobs:
               h.decision=new AlertDialog.Builder(h).setTitle("Save to Downloads?").setMessage(offerName+"\n"+(size<0?"Size unknown · 2 GiB limit":size+" bytes"))
               .setPositiveButton("Save",(d,i)->acceptFile()).setNegativeButton("Reject",(d,i)->{offerName=null;send(5,"");}).setCancelable(false).show();
              }}
-            void send(int tag,String t){if(done||!ready)return;tx.execute(()->{try{w.text(tag,t);}catch(Exception e){close("Send failed");}});}
+            void send(int tag,String t){if(done||!ready||tx.isShutdown())return;tx.execute(()->{try{w.text(tag,t);}catch(Exception e){close("Send failed");}});}
             void offer(Uri uri){if(outgoing!=null){toast("Already sending a file");return;}
              try(Cursor c=getContentResolver().query(uri,new String[]{"_display_name","_size"},null,null,null)){
               if(c==null||!c.moveToFirst())throw new IOException();long len=c.isNull(1)?-1:c.getLong(1);
@@ -214,19 +219,19 @@ jobs:
              if(tag!=6&&tag!=9&&b.length>65536)throw new IOException("Bad packet");
              String t=(tag==6||tag==9)?"":new String(b,StandardCharsets.UTF_8);
              switch(tag){
-              case 2: lastText=t;ui.post(()->{if(home!=null&&link==this)home.incoming.setText(t);});show("Text received · Tap Copy to use it");break;
+              case 2: lastText=t;ui.post(()->{if(home!=null&&link==this)home.incoming.setText(t);});show("Text received · Tap Copy to use it");getSystemService(NotificationManager.class).notify(1,notice("Text received · Tap to view"));break;
               case 3: if(offerName!=null)throw new IOException("Duplicate offer");String[] parts=t.split("\n",2);size=Long.parseLong(parts[0]);if(size< -1||size>Wire.MAX)throw new IOException("Invalid size");
                offerName=Wire.name(parts[1]);getSystemService(NotificationManager.class).notify(1,notice("File offered · Tap to review"));ui.post(this::prompt);break;
               case 4: if(outgoing==null||sending)throw new IOException("Invalid transfer");sending=true;
                Uri src=outgoing;pool.execute(()->{try(InputStream stream=getContentResolver().openInputStream(src)){show("Sending file…");w.upload(stream);}catch(Exception e){close("Transfer interrupted");}});break;
               case 5: case 8:outgoing=null;sending=false;show(tag==8?"Delivered · File verified":"File declined");break;
-              case 6: sink.chunk(b);break;
+              case 6: sink.chunk(b);if(SystemClock.elapsedRealtime()>nextUpdate){nextUpdate=SystemClock.elapsedRealtime()+750;show(String.format(Locale.US,"Receiving  ·  %.1f MiB",sink.count/1048576d));}break;
               case 7: sink.finish(b);sink.dst.close();ContentValues v=new ContentValues();v.put("is_pending",0);
                if(getContentResolver().update(incoming,v,null,null)!=1)throw new IOException("Save failed");
                incoming=null;sink=null;offerName=null;send(8,"");show("Saved in Downloads / Iron Connect");getSystemService(NotificationManager.class).notify(1,notice("File saved"));break;
               case 9: BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(b,0,b.length,o);
                if(o.outWidth<=0||o.outHeight<=0||o.outWidth>1280||o.outHeight>1280)throw new IOException("Invalid frame");
-               Bitmap picture=BitmapFactory.decodeByteArray(b,0,b.length);ui.post(()->{if(home!=null&&link==this&&picture!=null){home.frame(picture);send(12,"");}else send(13,"");});break;
+               Bitmap picture=BitmapFactory.decodeByteArray(b,0,b.length);ui.post(()->{if(home!=null&&link==this&&picture!=null&&(home.hasWindowFocus()||(home.screen!=null&&home.screen.isShowing()))){home.frame(picture);send(12,"");}else send(13,"");});break;
               case 10:ui.post(()->{if(home!=null&&link==this)home.frame(null);});break;
               case 11:getSystemService(NotificationManager.class).notify(2,new Notification.Builder(this,"remote").setContentTitle("Paired device").setSmallIcon(R.drawable.icon).setContentText(t.substring(0,Math.min(t.length(),80))+" · New notification").setTimeoutAfter(20000).build());break;
               case 12:awaiting=false;break;
@@ -275,7 +280,7 @@ jobs:
           import android.provider.Settings;
           import java.util.*;
           class Hid {
-           final Home h;BluetoothHidDevice dev;BluetoothDevice host;TextView info;float x,y;boolean active,moved;
+           final Home h;BluetoothHidDevice dev;volatile BluetoothDevice host;View.OnTouchListener touch;TextView info;float x,y;boolean active,moved;
            Hid(Home h){this.h=h;}
            static byte[] desc(){
            String hex="05010906a1018501050719e029e71500250175019508810295017508810195067508150025650507190029658100c0"+
@@ -286,13 +291,14 @@ jobs:
            h.button(p,"Bluetooth settings",false,v->h.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
            h.button(p,"Connect paired computer",false,v->connect());
            TextView pad=h.label(p,"Drag to move   ·   Tap to click",16,Home.TXT);pad.setGravity(Gravity.CENTER);pad.setBackground(h.bg(0xff0c1e2f,16));pad.setHeight(h.dp(180));
-           pad.setOnTouchListener((v,e)->{
+           touch=(v,e)->{
             if(host==null)return false;
             switch(e.getActionMasked()){
              case 0:v.getParent().requestDisallowInterceptTouchEvent(true);x=e.getX();y=e.getY();moved=false;break;
              case 2:int dx=(int)(e.getX()-x),dy=(int)(e.getY()-y);if(Math.abs(dx)+Math.abs(dy)>1){moved=true;mouse(0,dx,dy);x=e.getX();y=e.getY();}break;
              case 1:if(!moved){mouse(1,0,0);mouse(0,0,0);}break;
-            }return true;});
+            }return true;};pad.setOnTouchListener(touch);
+           h.button(p,"Right click",false,v->{mouse(2,0,0);mouse(0,0,0);});
            EditText e=h.field(p,"Type English text for the computer");
            h.button(p,"Type on computer",false,v->{String t=e.getText().toString();if(host==null){Home.toast("Connect Bluetooth first");return;}
            if(t.length()>200||!t.matches("[a-zA-Z0-9 .,!?'@:/_\\-]*")){Home.toast("Use up to 200 English letters, digits or simple punctuation");return;}
