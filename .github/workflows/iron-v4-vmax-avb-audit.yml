@@ -33,8 +33,11 @@ jobs:
           set -euo pipefail
           mkdir -p reports
           python3 avbtool.py info_image --image inputs/IronFist-B24-Working-boot.img | tee reports/reference-avb-info.txt
+          # avbtool resolves the boot hash descriptor to sibling boot.img.
+          # Alias the exact hashed reference, without editing its bytes.
+          ln -s IronFist-B24-Working-boot.img inputs/boot.img
           set +e
-          python3 avbtool.py verify_image --image inputs/IronFist-B24-Working-boot.img > reports/reference-avb-verify.txt 2>&1
+          python3 avbtool.py verify_image --image inputs/boot.img > reports/reference-avb-verify.txt 2>&1
           rc=$?
           set -e
           printf '%s\n' "$rc" > reports/reference-avb-verify-exit-code.txt
