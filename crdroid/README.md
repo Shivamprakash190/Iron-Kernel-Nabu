@@ -13,3 +13,9 @@ Pending validation includes the kernel release, module compatibility, matching B
 [Run 52105447865](https://github.com/Shivamprakash190/Iron-Kernel-Nabu/actions/runs/52105447865) passed on commit 5a2dca25de479aff017fd6b83e1f8656d6935260. Both A1 attempts stopped with exit 143 during full LTO. The shutdown cause was not established. A2 enabled ThinLTO with two backend workers and saved prelink evidence separately. The Image build, BakaSU object and System.map checks, gzip test and SHA256SUMS creation passed.
 
 Release string `4.14.357-perf-gf3f07e3a4178-dirty` differs from stock. Check module compatibility before packaging. No DTB, boot image, installer or device validation is claimed. The artifact is a kernel-only engineering build. Root and manager operation remain untested.
+
+## A2 private boot test preparation
+
+The downloaded Image.gz matched the Actions checksum 1275a77fd8eb74ace2bfeeeb071342ecfcec7ef7750d5a65f1caea291e266fc6. Decoded both embedded kallsyms tables and compared the named exports by section and CRC. All 7,373 regular and 5,018 GPL exports matched, including module_layout. Both kernels enable MODVERSIONS. In this revision kernel/module.c same_magic skips the release token for modules with CRCs. Actual vendor modules, unversioned modules and runtime behavior remain untested.
+
+A private 128 MiB v3 boot test image was assembled from the matching original with the same ramdisk (SHA-256 b31e7ca6144244b36ed88e6c78c3d791e18a85547f2b4308d34210e652976ff0). Verified the kernel bytes, ramdisk bytes, layout and updated SHA-256 boot descriptor using the original AVB algorithm NONE. This does not confer a trusted signature. Output SHA-256 b121197cae34978a615bf11951affa13613be20f130e20af3b9e654aa1b1b9d0. No boot image is posted here. No device write, boot or root confirmation. Only consider temporary boot on the matching build with confirmed unlocked bootloader and working recovery access.
