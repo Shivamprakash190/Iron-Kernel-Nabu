@@ -1,0 +1,122 @@
+name: VMAX A3 experimental temporary boot image
+on:
+  push:
+    branches: [v4-vmax]
+    paths: ['.github/workflows/iron-v4-vmax-a3-fastboot-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch immutable reference and AVB tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p ref scratch reports
+          gh release download vB24-beta --repo Shivamprakash190/Iron-Kernel-Nabu --pattern IronFist-B24-Working-boot.img --dir ref
+          printf '%s\n' '700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63  ref/IronFist-B24-Working-boot.img' | sha256sum -c -
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/LineageOS/android_external_avb/fcf79925eb230fd8b773bec492659025b3a3d1da/avbtool.py -o avbtool.py
+          test "$(git hash-object avbtool.py)" = da9d77002e3432291790ca3e497ee4df98d909f8
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51988264895
+          name: VMAX-V4-A3-NOT-FLASHABLE
+          path: candidate
+      - name: Construct experimental test container without modifying reference
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct,hashlib
+          ref=Path('ref/IronFist-B24-Working-boot.img').read_bytes()
+          files=list(Path('candidate').rglob('Image'))
+          assert len(files)==1,files
+          new=files[0].read_bytes()
+          assert hashlib.sha256(new).hexdigest()=='6d159efe4fcc55fecba498b40cd7d9ecaf8f85f77e530240514ca4b096b98a8f'
+          assert new[56:60]==b'ARMd' and ref[:8]==b'ANDROID!'
+          oldk,r,os,h=struct.unpack_from('<4I',ref,8)
+          assert struct.unpack_from('<I',ref,40)[0]==3 and h==1580
+          assert oldk==37515776 and r==26841504
+          align=lambda n:(n+4095)//4096*4096
+          pad=lambda b:b+bytes(align(len(b))-len(b))
+          ram=ref[4096+align(oldk):4096+align(oldk)+r]
+          assert hashlib.sha256(ram).hexdigest()=='bce73bb7267d58be0feeccfd82f0dbeb77fb709e807613fa19be21ab1d30d8a8'
+          head=bytearray(ref[:4096]); struct.pack_into('<I',head,8,len(new))
+          payload=bytes(head)+pad(new)+pad(ram)
+          assert len(payload)==66465792
+          Path('scratch/boot.img').write_bytes(payload)
+          PY
+          # Create a fresh self-consistent unsigned descriptor, matching reference
+          # algorithm NONE; never claim it is trusted by a locked bootloader.
+          python3 avbtool.py add_hash_footer --image scratch/boot.img --partition_size 134217728 --partition_name boot --algorithm NONE --hash_algorithm sha256 --prop com.android.build.boot.os_version:13 --prop com.android.build.boot.fingerprint:Xiaomi/arrow_nabu/nabu:13/TQ1A.230105.001.A2/15592:userdebug/release-keys
+          python3 avbtool.py info_image --image scratch/boot.img | tee reports/container-avb-info.txt
+          python3 avbtool.py verify_image --image scratch/boot.img | tee reports/container-avb-verify.txt
+      - name: Independently validate reconstructed layout and preserved ramdisk
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct,hashlib,json
+          def sha(x): return hashlib.sha256(x).hexdigest()
+          ref=Path('ref/IronFist-B24-Working-boot.img').read_bytes()
+          b=Path('scratch/boot.img').read_bytes()
+          assert sha(ref)=='700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63'
+          assert len(b)==len(ref)==134217728 and b[:8]==b'ANDROID!' and b[-64:-60]==b'AVBf'
+          oldk,oldr,_,_=struct.unpack_from('<4I',ref,8)
+          k,r,_,header=struct.unpack_from('<4I',b,8)
+          assert k==39614976 and r==oldr and header==1580
+          assert ref[:8]==b[:8] and ref[12:4096]==b[12:4096]
+          align=lambda n:(n+4095)//4096*4096
+          a_ram=ref[4096+align(oldk):4096+align(oldk)+r]
+          b_ram=b[4096+align(k):4096+align(k)+r]
+          assert a_ram==b_ram
+          assert sha(b[4096:4096+k])=='6d159efe4fcc55fecba498b40cd7d9ecaf8f85f77e530240514ca4b096b98a8f'
+          _,_,extent,offset,size=struct.unpack_from('>IIQQQ',b,len(b)-60)
+          assert extent==66465792 and extent<=offset and offset+size<=len(b)-64
+          assert b[offset:offset+4]==b'AVB0'
+          report={'reference_sha256':sha(ref),'test_container_sha256':sha(b),'partition_bytes':len(b),'kernel_bytes':k,'ramdisk_sha256':sha(b_ram),'payload_end':extent,'vbmeta_offset':offset,'vbmeta_size':size,'avb_algorithm':'NONE','structural_test_passed':True,'flash_approved':False,'limitations':['Self-consistency only; unsigned, no proof of device trust or parent vbmeta compatibility.','Experimental image for temporary fastboot boot only; no device accessed or modified.','Physical bootloader status, root and hardware validation pending.']}
+          Path('reports/container-structure.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Stage validated experimental image with checksum and limitations
+        run: |
+          set -euo pipefail
+          mkdir -p deliver
+          cp scratch/boot.img deliver/VMAX-A3-test.img
+          cp reports/container-structure.json reports/container-avb-info.txt reports/container-avb-verify.txt deliver/
+          cd deliver
+          sha256sum VMAX-A3-test.img > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat > README.txt <<'EOF'
+          VMAX 4.14.180-VMAX-V4-A3 — EXPERIMENTAL TEMPORARY BOOT ONLY
+          Xiaomi Pad 5 (nabu); exact ArrowOS-based Iron V1 B24 reference.
+          VMAX A3 kernel: run 51988264895, source de479f85760d3ea6977709e6c6abf9599b8507ac.
+          Features: native ArrowOS BBR/Westwood/FQ/BFQ/ZSTD; restored Iron V1 LZ4
+          and Novatek touch fixes; BakaSU integration. Detailed attribution:
+          https://github.com/Shivamprakash190/Iron-Kernel-Nabu/blob/v4-vmax/docs/v4-vmax-feature-credits.md
+          Structural diagnostics and SHA-256 verification only. AVB algorithm NONE;
+          not authenticated by the device's trusted signing key. Bootloader and
+          live vendor compatibility, root, charging and performance untested.
+          Do not use on a locked bootloader, another model or mismatched ROM/vendor.
+          Verify current bootloader state and recovery path before testing.
+          VMAX-A3-test.img is for fastboot boot ONLY, never fastboot flash.
+          Do not change vbmeta, verification policy, slot or partitions.
+          Temporary boot may still run Android and write ordinary user data; back up.
+          If fastboot rejects the image, stop; do not bypass device security.
+          If it freezes, force restart to the existing working boot image.
+          This is not a stable release or a flashable ZIP.
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VMAX-A3-TEMPORARY-BOOT-ONLY
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove runner-local image regardless of outcome
+        if: always()
+        run: rm -f scratch/boot.img deliver/VMAX-A3-test.img
