@@ -1,0 +1,124 @@
+name: VMAX A3 physical boot failure audit (reports only)
+on:
+  push:
+    branches: [v4-vmax]
+    paths: ['.github/workflows/iron-v4-vmax-boot-failure-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch pinned working V1 reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p ref reports
+          gh release download vB24-beta --repo Shivamprakash190/Iron-Kernel-Nabu --pattern IronFist-B24-Working-boot.img --dir ref
+          printf '%s\n' '700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63  ref/IronFist-B24-Working-boot.img' | sha256sum -c -
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51977529354
+          name: Iron-V4-VMAX-Alpha2-BakaSU-4.14-NOT-FLASHABLE
+          path: a2
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51988264895
+          name: VMAX-V4-A3-NOT-FLASHABLE
+          path: a3
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52030464297
+          name: VMAX-A3-TEMPORARY-BOOT-ONLY
+          path: failed
+      - name: Compare actual headers, load footprint, ramdisk and embedded config
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import gzip, hashlib, json, re, struct
+          from pathlib import Path
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          def only(d,name):
+              p=list(Path(d).rglob(name))
+              assert len(p)==1,p
+              return p[0]
+          def align(n): return (n+4095)//4096*4096
+          def configuration(s):
+              d={}
+              for l in s.splitlines():
+                  m=re.fullmatch(r'(CONFIG_\w+)=(.*)', l)
+                  if m: d[m[1]]=m[2]
+                  m=re.fullmatch(r'# (CONFIG_\w+) is not set',l)
+                  if m: d[m[1]]='n'
+              return d
+          def extract_cfg(k):
+              start=k.find(b'IKCFG_ST')
+              end=k.find(b'IKCFG_ED',start+8) if start>=0 else -1
+              if start<0 or end<0: return None
+              return gzip.decompress(k[start+8:end]).decode('utf-8')
+          def image(k):
+              magic=k[56:60]
+              h={'bytes':len(k),'sha256':sha(k),'first_64_bytes':k[:64].hex(),'arm64_magic':magic.hex(),'format':'raw-arm64' if magic==b'ARMd' else 'gzip' if k[:2]==b'\x1f\x8b' else 'unknown'}
+              if magic==b'ARMd':
+                  _,_,offset,size,flags=struct.unpack_from('<IIQQQ',k,0)
+                  h.update(text_offset=offset,declared_image_size=size,flags=flags,entry_words=list(struct.unpack_from('<II',k,0)),endian_flag=flags&1,page_size_flag=(flags>>1)&3,placement_flag=(flags>>3)&1,load_end_from_base=offset+size if size else None)
+              return h
+          def container(b):
+              assert b[:8]==b'ANDROID!'
+              k,r,os,h=struct.unpack_from('<4I',b,8)
+              ver=struct.unpack_from('<I',b,40)[0]
+              assert ver==3 and h==1580
+              ko=4096; ro=ko+align(k); payload=ro+align(r)
+              assert payload<=len(b)
+              kernel,ram=b[ko:ko+k],b[ro:ro+r]
+              info={'bytes':len(b),'sha256':sha(b),'header_version':ver,'header_size':h,'os_version_field':os,'kernel_offset':ko,'ramdisk_offset':ro,'ramdisk_bytes':r,'ramdisk_sha256':sha(ram),'ramdisk_magic':ram[:8].hex(),'payload_end':payload,'cmdline_sha256':sha(b[44:1580]),'kernel_padding_all_zero':not any(b[ko+k:ro]),'ramdisk_padding_all_zero':not any(b[ro+r:payload])}
+              if b[-64:-60]==b'AVBf':
+                  maj,minor,extent,off,size=struct.unpack_from('>IIQQQ',b,len(b)-60)
+                  info.update(avb_footer_version=[maj,minor],avb_original_extent=extent,avb_vbmeta_offset=off,avb_vbmeta_size=size)
+                  assert extent<=off and off+size<=len(b)-64 and b[off:off+4]==b'AVB0'
+              return info,kernel,ram
+          ref=Path('ref/IronFist-B24-Working-boot.img').read_bytes()
+          failed=only('failed','VMAX-A3-test.img').read_bytes()
+          assert sha(failed)=='a1e3985fe3a2eacd64e42f6252d7768208bfc0aa37cee98eeb0ef0ed3819005d'
+          ri,rk,rr=container(ref)
+          fi,fk,fr=container(failed)
+          a2=only('a2','Image').read_bytes()
+          a3=only('a3','Image').read_bytes()
+          assert sha(a3)=='6d159efe4fcc55fecba498b40cd7d9ecaf8f85f77e530240514ca4b096b98a8f'
+          assert fk==a3 and rr==fr
+          # Byte-for-byte equivalence of the original and failed boot headers,
+          # excluding only kernel_size. Read-only: no new container is assembled.
+          assert ref[:8]==failed[:8] and ref[12:4096]==failed[12:4096]
+          configs={'A2':configuration(only('a2','.config').read_text()),'A3':configuration(only('a3','.config').read_text())}
+          embedded={}
+          for name,k in [('V1',rk),('A2',a2),('A3',a3)]:
+              s=extract_cfg(k)
+              embedded[name]=s is not None
+              if s is not None:
+                  c=configuration(s)
+                  assert c
+                  if name in configs:
+                      assert c==configs[name],f'{name} embedded config differs from build artifact'
+                  else:
+                      configs[name]=c
+          def delta(a,b):
+              return {k:[a.get(k,'n'),b.get(k,'n')] for k in sorted(a.keys()|b.keys()) if a.get(k,'n')!=b.get(k,'n')}
+          cfgdelta={'A2_to_A3':delta(configs['A2'],configs['A3'])}
+          if 'V1' in configs: cfgdelta.update(V1_to_A2=delta(configs['V1'],configs['A2']),V1_to_A3=delta(configs['V1'],configs['A3']))
+          report={'working_V1':ri,'failed_A3':fi,'images':{n:image(k) for n,k in [('V1',rk),('A2',a2),('A3',a3)]},'config_embedded':embedded,'config_delta':cfgdelta,'same_ramdisk':True,'header_unchanged_except_kernel_size':True,'failed_payload_matches_a3':True,'device_observation':'Immediate black screen with no Xiaomi logo; recovered to ArrowOS; supplied pstore log identifies IronFist-Reforged not VMAX; exact failing stage unknown.','limited_to':'Offline comparisons, not proof of bootloader trust, kernel entry or physical vendor compatibility. No new image or flashable zip produced.'}
+          Path('reports/boot-failure-audit.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VMAX-A3-BOOT-FAILURE-AUDIT-REPORTS-ONLY
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
