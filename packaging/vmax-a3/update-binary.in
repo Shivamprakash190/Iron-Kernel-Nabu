@@ -1,0 +1,80 @@
+#!/sbin/sh
+# VMAX A3, exact tested boot payload, device-bound recovery installer.
+# Does not modify vbmeta, vendor_boot, dtbo, recovery, slot state or data partitions.
+# The only persistent device write outside boot_b is the user-accessible rollback backup.
+set -eu
+[ "$#" -eq 3 ] || exit 1
+case "$2" in ''|*[!0-9]*) exit 1;; esac
+FD="$2"
+ZIP="$3"
+ui() { printf 'ui_print %s\nui_print\n' "$*" > "/proc/self/fd/$FD" || :; }
+fail() { ui "VMAX ABORT: $*"; exit 1; }
+hash() { result="$(sha256sum "$1")" || return 1; printf '%s\n' "${result%% *}"; }
+size() { blockdev --getsize64 "$1"; }
+check_partition() {
+  part="$1"; bytes="$2"; digest="$3"
+  [ -b "$part" ] || fail "Missing block device $part"
+  [ "$(size "$part")" = "$bytes" ] || fail "Unexpected partition size: $part"
+  [ "$(hash "$part")" = "$digest" ] || fail "Unexpected partition digest: $part"
+}
+BOOT=/dev/block/by-name/boot_b
+VENDOR=/dev/block/by-name/vendor_boot_b
+DTBO=/dev/block/by-name/dtbo_b
+BOOT_BYTES=134217728
+BOOT_OLD=700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63
+BOOT_NEW=a1e3985fe3a2eacd64e42f6252d7768208bfc0aa37cee98eeb0ef0ed3819005d
+VENDOR_BYTES=__VENDOR_BYTES__
+VENDOR_HASH=__VENDOR_HASH__
+DTBO_BYTES=__DTBO_BYTES__
+DTBO_HASH=__DTBO_HASH__
+for cmd in getprop blockdev sha256sum unzip dd sync mktemp wc awk mkdir rm; do
+  command -v "$cmd" >/dev/null 2>&1 || fail "Missing recovery utility $cmd"
+done
+ui "VMAX A3: strict boot-chain preflight"
+# Explicit policy: refuse missing, ambiguous or locked status. Never bypass AVB.
+[ "$(getprop ro.product.device)" = nabu ] || fail "Not verified as nabu"
+[ "$(getprop ro.boot.slot_suffix)" = _b ] || fail "Requires tested active slot B"
+[ "$(getprop ro.boot.flash.locked)" = 0 ] || fail "Bootloader not explicitly unlocked"
+[ "$(getprop ro.boot.vbmeta.device_state)" = unlocked ] || fail "Verified boot device state not unlocked"
+[ "$(getprop ro.boot.verifiedbootstate)" = orange ] || fail "Verified boot state not orange"
+check_partition "$BOOT" "$BOOT_BYTES" "$BOOT_OLD"
+check_partition "$VENDOR" "$VENDOR_BYTES" "$VENDOR_HASH"
+check_partition "$DTBO" "$DTBO_BYTES" "$DTBO_HASH"
+# Fail closed unless actual accessible /data is mounted, not a ramdisk.
+awk '$2=="/data" && $3!="tmpfs" && $3!="ramfs" {ok=1} END{exit !ok}' /proc/mounts || fail "Mount/decrypt Data in recovery first"
+[ -d /data/media/0 ] && [ ! -L /data/media/0 ] || fail "Internal storage unavailable"
+work="$(mktemp -d /tmp/vmax-a3.XXXXXX)" || fail "Cannot allocate scratch directory"
+trap 'rm -rf "$work"' 0
+new="$work/boot.img"
+unzip -p "$ZIP" boot.img > "$new" || fail "Cannot extract complete boot image"
+[ "$(wc -c < "$new" | awk '{print $1}')" = "$BOOT_BYTES" ] || fail "Candidate image size mismatch"
+[ "$(hash "$new")" = "$BOOT_NEW" ] || fail "Candidate image checksum mismatch"
+backup_dir="$(mktemp -d /data/media/0/VMAX-A3-rollback.XXXXXX)" || fail "Cannot create persistent rollback directory"
+backup="$backup_dir/boot_b-original.img"
+ui "Backing up original boot_b before writing."
+dd if="$BOOT" of="$backup" bs=4194304 || fail "Backup failed; boot untouched"
+sync || fail "Backup sync failed; boot untouched"
+[ "$(wc -c < "$backup" | awk '{print $1}')" = "$BOOT_BYTES" ] || fail "Incomplete backup; boot untouched"
+[ "$(hash "$backup")" = "$BOOT_OLD" ] || fail "Backup hash mismatch; boot untouched"
+printf '%s  %s\n' "$BOOT_OLD" boot_b-original.img > "$backup_dir/SHA256SUMS.txt" || fail "Cannot record rollback checksum"
+sync || fail "Backup metadata sync failed; boot untouched"
+ui "Rollback saved: $backup"
+# Check again immediately before the only intended partition write.
+check_partition "$BOOT" "$BOOT_BYTES" "$BOOT_OLD"
+check_partition "$VENDOR" "$VENDOR_BYTES" "$VENDOR_HASH"
+check_partition "$DTBO" "$DTBO_BYTES" "$DTBO_HASH"
+[ "$(getprop ro.boot.slot_suffix)" = _b ] || fail "Slot changed"
+[ "$(getprop ro.boot.flash.locked)" = 0 ] || fail "Bootloader state changed"
+[ "$(getprop ro.boot.vbmeta.device_state)" = unlocked ] || fail "Verified boot state changed"
+[ "$(getprop ro.boot.verifiedbootstate)" = orange ] || fail "Verified boot state changed"
+ui "Installing the exact user-tested A3 image to boot_b only."
+if dd if="$new" of="$BOOT" bs=4194304 && sync && [ "$(hash "$BOOT")" = "$BOOT_NEW" ]; then
+  ui "Boot partition readback verified. Persistent Android boot remains untested."
+  ui "Keep the rollback backup. No other partitions or slot flags changed."
+  exit 0
+fi
+ui "Write/readback failed; attempting one rollback from verified backup."
+if dd if="$backup" of="$BOOT" bs=4194304 && sync && [ "$(hash "$BOOT")" = "$BOOT_OLD" ]; then
+  fail "Original boot restored and verified. Do not retry without investigation."
+fi
+fail "Rollback could not be verified. Do not reboot. Use recovery and the saved original boot backup."
