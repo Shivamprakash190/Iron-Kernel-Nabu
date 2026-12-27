@@ -25,12 +25,12 @@ public final class Hook implements IXposedHookLoadPackage {
       SeekBar slider=(SeekBar)bright.getChildAt(0);
       String tag="iron.qs.media.1";
       LinearLayout old=panel.findViewWithTag(tag);
-      if(old!=null&&old.getTag(android.R.id.content)==original)return;
+      if(old!=null&&old.getChildAt(0).getTag()==original)return;
       int index=first.getInt(panel);
       if(index<1||index>panel.getChildCount())return;
       Controls.Media volume=new Controls.Media(panel.getContext());
       LinearLayout row=Controls.row(panel.getContext(),volume,"♪",Controls.dp(panel.getContext(),48));
-      row.setTag(tag);row.setTag(android.R.id.content,original);
+      row.setTag(tag);volume.setTag(original);
       row.setVisibility(original.getVisibility());
       ViewTreeObserver.OnPreDrawListener sync=()->{
        if(row.getVisibility()!=bright.getVisibility())row.setVisibility(bright.getVisibility());
