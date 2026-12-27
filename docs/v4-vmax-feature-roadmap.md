@@ -26,3 +26,6 @@ Goal: maximize proven useful capabilities while keeping V1-style smoothness, bat
 Do not claim superiority on FPS, heat or battery without comparative hardware measurements. No flashable package or device partition changes.
 
 Maintain the [feature attribution ledger](v4-vmax-feature-credits.md) with each new candidate or import. Record exact source commit, license/author credits, affected files, change status and test evidence. Never describe an inspiration reference as imported code.
+
+## Physical A3 validation — 2026-12-27 IST
+A3 extracted IMG now boots; user confirmed kernel identity, KSU root, enforcing SELinux and eight basic hardware checks. Earlier invalid/failed attempts do not represent the successful retest. Retain the exact tested image hash. Persistent install remains gated by bootloader trust/state and exact active boot/vendor_boot/dtbo hashes, rollback path and guarded recovery installer testing. No performance changes or new feature imports while preparing installation. See feature attribution ledger for evidence. No independent endurance benchmarks.
