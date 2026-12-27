@@ -1,0 +1,40 @@
+name: VMAX A3 guarded installer preflight (no flashable output)
+on:
+  push:
+    branches: [v4-vmax]
+    paths: ['.github/workflows/iron-v4-vmax-a3-installer-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preflight:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate recovery installer syntax and simulated guard/rollback behavior
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          sh -n packaging/vmax-a3/update-binary.in
+          python3 packaging/vmax-a3/test-installer.py | tee reports/installer-mock-tests.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52030464297
+          name: VMAX-A3-TEMPORARY-BOOT-ONLY
+          path: verified
+      - name: Confirm exact user-tested payload; no image modification
+        run: |
+          set -euo pipefail
+          test "$(stat -c %s verified/VMAX-A3-test.img)" = 134217728
+          printf '%s\n' 'a1e3985fe3a2eacd64e42f6252d7768208bfc0aa37cee98eeb0ef0ed3819005d  verified/VMAX-A3-test.img' | sha256sum -c - | tee reports/payload-verification.txt
+          cat verified/container-structure.json > reports/previous-structure.json
+          printf '%s\n' 'User confirmed physical A3 temporary boot, root under enforcing SELinux and eight basic hardware checks.' 'Installer simulated only. No package created: current bootloader and slot-B partition identities must still be verified.' > reports/status.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VMAX-A3-INSTALLER-PREFLIGHT-REPORTS-ONLY
+          path: reports/
+          if-no-files-found: error
+          retention-days: 14
