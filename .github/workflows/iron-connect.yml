@@ -1,0 +1,451 @@
+name: Iron Connect for Android
+on:
+  push:
+    branches: [nabu-iron-connect-v1]
+    paths: ['.github/workflows/iron-connect.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Prepare Android sources
+        run: |
+          set -eu
+          mkdir -p build/classes build/dex res/drawable
+          cat > Home.java <<'END'
+          package org.iron.link;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.ServiceInfo;
+          import android.content.res.ColorStateList;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+          import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.provider.*;
+          import android.net.Uri;
+          import android.net.nsd.*;
+          import android.media.*;
+          import android.media.projection.*;
+          import android.hardware.display.*;
+          import android.database.Cursor;
+          import android.security.keystore.*;
+          import android.service.notification.*;
+          import javax.net.ssl.*;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import java.net.*;
+          import java.util.*;
+          import java.util.concurrent.*;
+          import java.io.*;
+          import java.nio.charset.StandardCharsets;
+          
+          public class Home extends Activity {
+           static final int BG=0xff091725,CARD=0xff14283b,TXT=0xfff1f7ff,MINT=0xff76e6cd,MUTED=0xffadc6db;
+           static final Handler ui=new Handler(Looper.getMainLooper());
+           static volatile Home home;static volatile Link link;
+           static volatile String message="Ready to pair";
+           static ExecutorService pool=Executors.newCachedThreadPool();
+           static void show(String m){message=m;ui.post(()->{if(home!=null)home.refresh();});}
+           static void toast(String m){ui.post(()->{if(home!=null)Toast.makeText(home,m,Toast.LENGTH_LONG).show();});}
+           LinearLayout box,pair,tools,controls;TextView status,local,found,incoming;EditText addr,note;Button mir,alerts;ImageView view;
+           Hid hid; AlertDialog decision; String resolved;
+           int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+           GradientDrawable bg(int c,int r){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(dp(r));return d;}
+           LinearLayout area(LinearLayout p,boolean card){
+            LinearLayout l=new LinearLayout(this);l.setOrientation(1);
+            if(card){l.setBackground(bg(CARD,22));l.setPadding(dp(18),dp(12),dp(18),dp(18));}
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(12);p.addView(l,lp);return l;
+           }
+           TextView label(LinearLayout p,String v,int size,int color){
+            TextView t=new TextView(this);t.setTextSize(size);t.setTextColor(color);t.setText(v);t.setPadding(0,dp(6),0,dp(6));p.addView(t);return t;
+           }
+           EditText field(LinearLayout l,String hint){
+            EditText e=new EditText(this);e.setHint(hint);e.setHintTextColor(MUTED);e.setTextColor(TXT);e.setBackgroundTintList(ColorStateList.valueOf(MINT));l.addView(e);return e;
+           }
+           Button button(LinearLayout l,String text,boolean main,View.OnClickListener a){
+            Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setTextSize(16);b.setBackground(bg(main?MINT:0xff26435b,15));b.setTextColor(main?BG:TXT);b.setOnClickListener(a);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(51));lp.topMargin=dp(9);l.addView(b,lp);return b;
+           }
+           protected void onCreate(Bundle state){super.onCreate(state);home=this;
+            getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+            ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(BG);box=new LinearLayout(this);box.setOrientation(1);
+            int p=dp(22);box.setPadding(p,p,p,2*p);scroll.addView(box);setContentView(scroll);
+            label(box,"IRON    /    LOCAL NETWORK",12,MINT).setLetterSpacing(.16f);
+            label(box,"Iron Connect",34,TXT).setTypeface(Typeface.DEFAULT_BOLD);
+            status=label(box,message,17,MINT);
+            pair=area(box,true);label(pair,"Connect two devices",21,TXT);
+            local=label(pair,"",15,MUTED);local.setTextIsSelectable(true);
+            button(pair,"Host on this device",true,v->begin(""));
+            label(pair,"On the second device, find the host or enter its Wi-Fi address.",15,MUTED);
+            found=label(pair,"",14,MINT);
+            button(pair,"Find nearby host",false,v->discover());
+            addr=field(pair,"Host IP address");addr.setSingleLine(true);
+            button(pair,"Join host",false,v->{String ip=addr.getText().toString().trim();if(!ip.matches("[0-9]{1,3}([.][0-9]{1,3}){3}"))toast("Enter an IPv4 address");else begin(ip);});
+            tools=area(box,true);label(tools,"Send to paired device",20,TXT);
+            button(tools,"Choose a file",true,v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),10));
+            note=field(tools,"Paste or type a message");note.setMaxLines(5);
+            button(tools,"Send text",false,v->{Link l=link;String t=note.getText().toString();if(l!=null&&!t.isEmpty()&&t.length()<=16000){l.send(2,t);note.setText("");}else toast("Enter up to 16,000 characters");});
+            incoming=label(tools,"",16,TXT);incoming.setTextIsSelectable(true);
+            button(tools,"Copy received text",false,v->{if(incoming.length()>0)getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Iron Connect",incoming.getText()));});
+            mir=button(tools,"Share my screen",false,v->{Link l=link;if(l==null)return;if(l.proj!=null)l.stopCast();else startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),11);});
+            alerts=button(tools,"Share app notification names",false,v->toggleAlerts());
+            label(tools,"Screen sharing is view-only. Notifications share app names only. Disconnect to end sharing.",14,MUTED);
+            button(box,"Disconnect",false,v->{stopDiscovery();if(link!=null)link.close("Disconnected");else show("Ready to pair");});
+            controls=area(box,true);label(controls,"Bluetooth remote",21,TXT);label(controls,"Pair in Bluetooth settings first. Use this device as a keyboard and trackpad. Works separately from Wi-Fi.",15,MUTED);
+            hid=new Hid(this);hid.build(controls);
+            refresh();
+           }
+           void toggleAlerts(){Link l=link;if(l==null)return;if(l.alert){l.alert=false;refresh();return;}
+            new AlertDialog.Builder(this).setTitle("Share app names?").setMessage("Android notification access can read notifications. Iron Connect sends only the app name for new alerts while connected. After granting access, tap this button again.")
+            .setPositiveButton("Continue",(d,w)->{if(link!=l)return;if(Alerts.active){l.alert=true;refresh();}else startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));}).setNegativeButton("Cancel",null).show();}
+           void refresh(){
+            status.setText(message);Link l=link;pair.setVisibility(l==null?0:8);tools.setVisibility(l!=null&&l.ready?0:8);
+            if(l==null){incoming.setText("");if(decision!=null)decision.dismiss();if(screen!=null)screen.dismiss();}
+            mir.setText(l!=null&&l.proj!=null?"Stop sharing screen":"Share my screen");alerts.setText(l!=null&&l.alert?"Stop sharing alerts":"Share app notification names");
+           }
+           protected void onResume(){super.onResume();home=this;local.setText("This device  ·  "+ip());refresh();if(link!=null)link.prompt();}
+           protected void onDestroy(){stopDiscovery();hid.stop();if(home==this){home=null;if(link!=null)link.close("Disconnected");}super.onDestroy();}
+           protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);Link l=link;if(l==null||!l.ready||result!=RESULT_OK||data==null)return;
+            if(req==10&&data.getData()!=null)l.offer(data.getData());if(req==11)l.cast(data);}
+           static String ip(){try{for(NetworkInterface n:Collections.list(NetworkInterface.getNetworkInterfaces()))for(InetAddress a:Collections.list(n.getInetAddresses()))if(a instanceof Inet4Address&&a.isSiteLocalAddress())return a.getHostAddress();}catch(Exception ignored){}return "Check Wi-Fi settings";}
+           void begin(String ip){stopDiscovery();if(link==null)startForegroundService(new Intent(this,Link.class).putExtra("ip",ip));}
+           static final String TYPE="_ironlink._tcp.";
+           NsdManager.DiscoveryListener scan;
+           void stopDiscovery(){if(scan!=null)try{getSystemService(NsdManager.class).stopServiceDiscovery(scan);}catch(Exception ignored){}scan=null;}
+           void discover(){stopDiscovery();found.setText("Looking on your network…");NsdManager ns=getSystemService(NsdManager.class);
+            scan=new NsdManager.DiscoveryListener(){
+             public void onDiscoveryStarted(String t){}public void onDiscoveryStopped(String t){}public void onServiceLost(NsdServiceInfo i){}
+             public void onStartDiscoveryFailed(String s,int e){ui.post(()->found.setText("Use the host IP instead"));}public void onStopDiscoveryFailed(String s,int e){}
+             public void onServiceFound(NsdServiceInfo i){ns.resolveService(i,new NsdManager.ResolveListener(){
+              public void onResolveFailed(NsdServiceInfo i,int e){}
+              public void onServiceResolved(NsdServiceInfo i){if(i.getHost() instanceof Inet4Address)ui.post(()->{if(scan==null)return;addr.setText(i.getHost().getHostAddress());found.setText("Host found · Tap Join and compare codes");stopDiscovery();});}
+             });}
+            };
+            try{ns.discoverServices(TYPE,NsdManager.PROTOCOL_DNS_SD,scan);}catch(Exception e){found.setText("Enter the host IP instead");}
+            NsdManager.DiscoveryListener old=scan;ui.postDelayed(()->{if(old==scan){stopDiscovery();found.setText("No host found. Enter its IP manually.");}},12000);
+           }
+           Dialog screen;
+           void frame(Bitmap b){if(b==null){if(screen!=null)screen.dismiss();return;}
+            if(screen==null||!screen.isShowing()){screen=new Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);view=new ImageView(this);view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setOnClickListener(v->screen.dismiss());screen.setContentView(view);screen.setOnDismissListener(d->{if(link!=null&&link.ready)link.send(13,"");});screen.show();toast("Tap the screen to stop viewing");}
+            view.setImageBitmap(b);}
+           public static class Alerts extends NotificationListenerService{
+            static volatile boolean active;
+            public void onListenerConnected(){active=true;}
+            public void onListenerDisconnected(){active=false;}
+            public void onNotificationPosted(StatusBarNotification n){Link l=link;if(l==null||!l.ready||!l.alert||n.isOngoing()||getPackageName().equals(n.getPackageName()))return;
+             try{String s=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(n.getPackageName(),0)).toString();l.send(11,s);}catch(Exception ignored){}}
+           }
+           public static class Link extends Service {
+            volatile boolean done,ready,alert; volatile SSLServerSocket server; volatile SSLSocket sock;volatile Wire w;
+            NsdManager.RegistrationListener reg;volatile String code,offerName;volatile long size;volatile Uri incoming,outgoing;volatile Wire.Sink sink;volatile String lastText="";
+            volatile MediaProjection proj;VirtualDisplay vd;ImageReader reader; HandlerThread video;volatile boolean awaiting;
+            final ExecutorService tx=Executors.newSingleThreadExecutor();
+            public IBinder onBind(Intent i){return null;}
+            Notification notice(String msg){PendingIntent pi=PendingIntent.getActivity(this,0,new Intent(this,Home.class),PendingIntent.FLAG_IMMUTABLE);
+             PendingIntent quit=PendingIntent.getService(this,1,new Intent(this,Link.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
+             return new Notification.Builder(this,"link").setContentTitle("Iron Connect").setContentText(msg).setSmallIcon(R.drawable.icon).setContentIntent(pi).setOngoing(true).setOnlyAlertOnce(true).addAction(android.R.drawable.ic_delete,"Disconnect",quit).build();}
+            public int onStartCommand(Intent i,int flags,int id){
+             if(i==null||"stop".equals(i.getAction())){close("Disconnected");return START_NOT_STICKY;}
+             if(link!=null)return START_NOT_STICKY;link=this;
+             NotificationManager n=getSystemService(NotificationManager.class);n.createNotificationChannel(new NotificationChannel("link","Connection",2));n.createNotificationChannel(new NotificationChannel("remote","Paired device alerts",3));
+             startForeground(1,notice("Connecting"),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+             String ip=i.getStringExtra("ip");show("Preparing connection…");pool.execute(()->run(ip));return START_NOT_STICKY;
+            }
+            void announce(){if(done)return;NsdServiceInfo info=new NsdServiceInfo();info.setServiceName("Iron Connect");info.setServiceType(TYPE);info.setPort(Wire.PORT);
+             reg=new NsdManager.RegistrationListener(){public void onServiceRegistered(NsdServiceInfo i){} public void onRegistrationFailed(NsdServiceInfo i,int e){}public void onUnregistrationFailed(NsdServiceInfo i,int e){}public void onServiceUnregistered(NsdServiceInfo i){}};
+             try{getSystemService(NsdManager.class).registerService(info,NsdManager.PROTOCOL_DNS_SD,reg);}catch(Exception ignored){}}
+            void unreg(){if(reg!=null)try{getSystemService(NsdManager.class).unregisterService(reg);}catch(Exception ignored){}reg=null;}
+            void run(String ip){
+             try{
+              KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+              if(!ks.containsAlias("IronConnect1")){
+               KeyPairGenerator g=KeyPairGenerator.getInstance("RSA","AndroidKeyStore");
+               g.initialize(new KeyGenParameterSpec.Builder("IronConnect1",KeyProperties.PURPOSE_SIGN|KeyProperties.PURPOSE_VERIFY).setKeySize(2048).setDigests("SHA-256","SHA-384","SHA-512").setSignaturePaddings("PKCS1","PSS").build());g.generateKeyPair();
+              }
+              SSLContext c=Wire.context((PrivateKey)ks.getKey("IronConnect1",null),(X509Certificate)ks.getCertificate("IronConnect1"));
+              if(done)return;
+              if(ip.isEmpty()){
+               server=(SSLServerSocket)c.getServerSocketFactory().createServerSocket();server.setReuseAddress(true);server.bind(new InetSocketAddress(Wire.PORT));server.setSoTimeout(120000);
+               if(done){server.close();return;}ui.post(this::announce);show("Hosting at "+ip()+" · Waiting for 2 minutes");sock=(SSLSocket)server.accept();server.close();ui.post(this::unreg);
+              }else{
+               InetAddress a=InetAddress.getByName(ip);if(!a.isSiteLocalAddress())throw new IOException("Use a private Wi-Fi address");
+               sock=(SSLSocket)c.getSocketFactory().createSocket();sock.connect(new InetSocketAddress(a,Wire.PORT),10000);
+              }
+              if(done){sock.close();return;}
+              code=Wire.code(sock);w=new Wire(sock.getInputStream(),sock.getOutputStream());sock.setSoTimeout(90000);
+              show("Compare codes on both devices");ui.post(this::prompt);
+              if(w.tag()!=1||!Arrays.equals(w.read(),new byte[]{1}))throw new IOException("Pairing cancelled");
+              if(!approved.await(90,TimeUnit.SECONDS)||done)throw new IOException("Pairing timed out");
+              ready=true;sock.setSoTimeout(0);show("Connected  ·  "+sock.getInetAddress().getHostAddress());getSystemService(NotificationManager.class).notify(1,notice("Connected"));
+              while(!done){int tag=w.tag();byte[] b=w.read();receive(tag,b);}
+             }catch(Exception e){close("Connection ended · "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));}
+             finally{discard();}
+            }
+            CountDownLatch approved=new CountDownLatch(1);
+            void prompt(){Home h=home;if(h==null||done||h.isFinishing()||h.decision!=null&&h.decision.isShowing())return;
+             if(code!=null&&approved.getCount()>0){
+              h.decision=new AlertDialog.Builder(h).setTitle(code).setMessage("Check that both devices show this exact code before connecting. Reject unexpected requests.")
+               .setPositiveButton("Codes match",(d,i)->{tx.execute(()->{try{w.send(1,new byte[]{1});approved.countDown();}catch(Exception e){close("Pairing failed");}});})
+               .setNegativeButton("Reject",(d,i)->close("Rejected")).setCancelable(false).show();
+             }else if(offerName!=null&&sink==null){
+              h.decision=new AlertDialog.Builder(h).setTitle("Save to Downloads?").setMessage(offerName+"\n"+(size<0?"Size unknown · 2 GiB limit":size+" bytes"))
+              .setPositiveButton("Save",(d,i)->acceptFile()).setNegativeButton("Reject",(d,i)->{offerName=null;send(5,"");}).setCancelable(false).show();
+             }}
+            void send(int tag,String t){if(done||!ready)return;tx.execute(()->{try{w.text(tag,t);}catch(Exception e){close("Send failed");}});}
+            void offer(Uri uri){if(outgoing!=null){toast("Already sending a file");return;}
+             try(Cursor c=getContentResolver().query(uri,new String[]{"_display_name","_size"},null,null,null)){
+              if(c==null||!c.moveToFirst())throw new IOException();long len=c.isNull(1)?-1:c.getLong(1);
+              if(len>Wire.MAX){toast("Limit is 2 GiB per file");return;}
+              outgoing=uri;send(3,len+"\n"+Wire.name(c.getString(0)));show("Waiting for file approval…");
+             }catch(Exception e){toast("Choose a local file");}}
+            synchronized void acceptFile(){if(done)return;try{
+             ContentValues v=new ContentValues();v.put("_display_name",offerName);v.put("relative_path","Download/Iron Connect");v.put("is_pending",1);v.put("mime_type","application/octet-stream");
+             incoming=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);
+             sink=new Wire.Sink(Objects.requireNonNull(getContentResolver().openOutputStream(incoming)),size);
+             send(4,"");show("Receiving "+offerName);
+            }catch(Exception e){discard();offerName=null;send(5,"");toast("Cannot create file");}}
+            synchronized void discard(){if(sink!=null)try{sink.dst.close();}catch(Exception ignored){}sink=null;
+             if(incoming!=null)try{getContentResolver().delete(incoming,null,null);}catch(Exception ignored){}incoming=null;}
+            boolean sending;
+            void receive(int tag,byte[] b)throws Exception{
+             if(tag!=6&&tag!=9&&b.length>65536)throw new IOException("Bad packet");
+             String t=(tag==6||tag==9)?"":new String(b,StandardCharsets.UTF_8);
+             switch(tag){
+              case 2: lastText=t;ui.post(()->{if(home!=null&&link==this)home.incoming.setText(t);});show("Text received · Tap Copy to use it");break;
+              case 3: if(offerName!=null)throw new IOException("Duplicate offer");String[] parts=t.split("\n",2);size=Long.parseLong(parts[0]);if(size< -1||size>Wire.MAX)throw new IOException("Invalid size");
+               offerName=Wire.name(parts[1]);getSystemService(NotificationManager.class).notify(1,notice("File offered · Tap to review"));ui.post(this::prompt);break;
+              case 4: if(outgoing==null||sending)throw new IOException("Invalid transfer");sending=true;
+               Uri src=outgoing;pool.execute(()->{try(InputStream stream=getContentResolver().openInputStream(src)){show("Sending file…");w.upload(stream);}catch(Exception e){close("Transfer interrupted");}});break;
+              case 5: case 8:outgoing=null;sending=false;show(tag==8?"Delivered · File verified":"File declined");break;
+              case 6: sink.chunk(b);break;
+              case 7: sink.finish(b);sink.dst.close();ContentValues v=new ContentValues();v.put("is_pending",0);
+               if(getContentResolver().update(incoming,v,null,null)!=1)throw new IOException("Save failed");
+               incoming=null;sink=null;offerName=null;send(8,"");show("Saved in Downloads / Iron Connect");getSystemService(NotificationManager.class).notify(1,notice("File saved"));break;
+              case 9: BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(b,0,b.length,o);
+               if(o.outWidth<=0||o.outHeight<=0||o.outWidth>1280||o.outHeight>1280)throw new IOException("Invalid frame");
+               Bitmap picture=BitmapFactory.decodeByteArray(b,0,b.length);ui.post(()->{if(home!=null&&link==this&&picture!=null){home.frame(picture);send(12,"");}else send(13,"");});break;
+              case 10:ui.post(()->{if(home!=null&&link==this)home.frame(null);});break;
+              case 11:getSystemService(NotificationManager.class).notify(2,new Notification.Builder(this,"remote").setContentTitle("Paired device").setSmallIcon(R.drawable.icon).setContentText(t.substring(0,Math.min(t.length(),80))+" · New notification").setTimeoutAfter(20000).build());break;
+              case 12:awaiting=false;break;
+              case 13:ui.post(this::stopCast);break;
+              default:throw new IOException("Unknown packet");
+             }
+            }
+            void cast(Intent data){
+             try{
+              if(done||proj!=null)return;startForeground(1,notice("Sharing your screen"),ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+              proj=getSystemService(MediaProjectionManager.class).getMediaProjection(RESULT_OK,data);
+              MediaProjection active=proj;proj.registerCallback(new MediaProjection.Callback(){public void onStop(){if(proj==active)stopCast();}},ui);
+              android.util.DisplayMetrics dm=new android.util.DisplayMetrics();getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(dm);
+              double scale=Math.min(1,960d/Math.max(dm.widthPixels,dm.heightPixels));int width=(int)(dm.widthPixels*scale),height=(int)(dm.heightPixels*scale);
+              video=new HandlerThread("IronDisplay");video.start();reader=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2);awaiting=false;
+              reader.setOnImageAvailableListener(r->{try(Image im=r.acquireLatestImage()){
+                if(im==null||awaiting||proj!=active||SystemClock.elapsedRealtime()-last<145)return;
+                last=SystemClock.elapsedRealtime();Image.Plane p=im.getPlanes()[0];Bitmap full=Bitmap.createBitmap(p.getRowStride()/p.getPixelStride(),height,Bitmap.Config.ARGB_8888);full.copyPixelsFromBuffer(p.getBuffer());
+                Bitmap bmp=Bitmap.createBitmap(full,0,0,width,height);ByteArrayOutputStream bytes=new ByteArrayOutputStream();bmp.compress(Bitmap.CompressFormat.JPEG,62,bytes);
+                bmp.recycle();if(bmp!=full)full.recycle();if(active==proj){awaiting=true;w.send(9,bytes.toByteArray());}
+               }catch(Exception e){if(active==proj)ui.post(this::stopCast);}},new Handler(video.getLooper()));
+              vd=proj.createVirtualDisplay("Iron Connect",width,height,dm.densityDpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,null);
+              show("Sharing screen · Keep orientation fixed");
+             }catch(Exception e){stopCast();toast("Screen capture unavailable");}
+            }
+            long last;
+            void stopCast(){MediaProjection p=proj;if(p==null)return;proj=null;
+             if(vd!=null)vd.release();if(reader!=null)reader.close();if(video!=null)video.quitSafely();p.stop();vd=null;reader=null;video=null;
+             if(!done){send(10,"");startForeground(1,notice("Connected"),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);show("Screen sharing ended");}}
+            synchronized void close(String why){
+             if(done)return;done=true;ready=false;alert=false;approved.countDown();
+             pool.execute(()->{try{if(server!=null)server.close();}catch(Exception ignored){}try{if(sock!=null)sock.close();}catch(Exception ignored){}});
+             ui.post(()->{unreg();stopCast();tx.shutdownNow();if(link==this){link=null;show(why);}getSystemService(NotificationManager.class).cancel(2);stopForeground(true);stopSelf();});
+            }
+            public void onDestroy(){close("Disconnected");super.onDestroy();}
+           }
+          }
+          END
+          cat > Hid.java <<'END'
+          package org.iron.link;
+          import android.bluetooth.*;
+          import android.widget.*;
+          import android.view.*;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.provider.Settings;
+          import java.util.*;
+          class Hid {
+           final Home h;BluetoothHidDevice dev;BluetoothDevice host;TextView info;float x,y;boolean active,moved;
+           Hid(Home h){this.h=h;}
+           static byte[] desc(){
+           String hex="05010906a1018501050719e029e71500250175019508810295017508810195067508150025650507190029658100c0"+
+           "05010902a10185020901a1000509190129031500250195037501810295017505810105010930093109381581257f750895038106c0c0";
+           byte[] out=new byte[hex.length()/2];for(int i=0;i<out.length;i++)out[i]=(byte)Integer.parseInt(hex.substring(i*2,i*2+2),16);return out;}
+           void build(LinearLayout p){
+           info=h.label(p,"Remote off",16,Home.MINT);
+           h.button(p,"Bluetooth settings",false,v->h.startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
+           h.button(p,"Connect paired computer",false,v->connect());
+           TextView pad=h.label(p,"Drag to move   ·   Tap to click",16,Home.TXT);pad.setGravity(Gravity.CENTER);pad.setBackground(h.bg(0xff0c1e2f,16));pad.setHeight(h.dp(180));
+           pad.setOnTouchListener((v,e)->{
+            if(host==null)return false;
+            switch(e.getActionMasked()){
+             case 0:v.getParent().requestDisallowInterceptTouchEvent(true);x=e.getX();y=e.getY();moved=false;break;
+             case 2:int dx=(int)(e.getX()-x),dy=(int)(e.getY()-y);if(Math.abs(dx)+Math.abs(dy)>1){moved=true;mouse(0,dx,dy);x=e.getX();y=e.getY();}break;
+             case 1:if(!moved){mouse(1,0,0);mouse(0,0,0);}break;
+            }return true;});
+           EditText e=h.field(p,"Type English text for the computer");
+           h.button(p,"Type on computer",false,v->{String t=e.getText().toString();if(host==null){Home.toast("Connect Bluetooth first");return;}
+           if(t.length()>200||!t.matches("[a-zA-Z0-9 .,!?'@:/_\\-]*")){Home.toast("Use up to 200 English letters, digits or simple punctuation");return;}
+           BluetoothDevice target=host;Home.pool.execute(()->{try{for(char c:t.toCharArray()){if(host!=target)return;key(c);Thread.sleep(35);}}catch(Exception ignored){}});e.setText("");});
+           h.button(p,"Disconnect Bluetooth",false,v->stop());
+           }
+           void key(char c){String keys="abcdefghijklmnopqrstuvwxyz1234567890";int k=keys.indexOf(Character.toLowerCase(c))+4,mod=Character.isUpperCase(c)?2:0;
+           if(k<4){String p=" .,!?'@:/_-";int j=p.indexOf(c);k=new int[]{44,55,54,30,56,52,31,51,56,45,45}[j];mod="!?@:_".indexOf(c)>=0?2:0;}
+           report(1,new byte[]{(byte)mod,0,(byte)k,0,0,0,0,0});report(1,new byte[8]);}
+           byte delta(int n){return (byte)Math.max(-127,Math.min(127,n));}
+           void mouse(int b,int x,int y){report(2,new byte[]{(byte)b,delta(x),delta(y),0});}
+           void report(int n,byte[] data){try{if(host!=null&&dev!=null)dev.sendReport(host,n,data);}catch(Exception ignored){}}
+           void connect(){try{
+           BluetoothAdapter a=BluetoothAdapter.getDefaultAdapter();if(a==null||!a.isEnabled()){info.setText("Enable Bluetooth first");return;}
+           if(dev!=null){pick();return;}active=true;info.setText("Checking Bluetooth HID support…");
+           boolean ok=a.getProfileProxy(h,new BluetoothProfile.ServiceListener(){
+           public void onServiceDisconnected(int p){dev=null;host=null;info.setText("Profile disconnected");}
+           public void onServiceConnected(int p,BluetoothProfile raw){if(!active){a.closeProfileProxy(p,raw);return;}dev=(BluetoothHidDevice)raw;
+           try{if(!dev.registerApp(new BluetoothHidDeviceAppSdpSettings("Iron Connect","Keyboard and mouse","Iron",(byte)0xc0,desc()),null,null,h.getMainExecutor(),new BluetoothHidDevice.Callback(){
+           public void onAppStatusChanged(BluetoothDevice d,boolean registered){if(!active)return;if(registered)pick();else{stop();info.setText("HID unavailable · Keep app open");}}
+           public void onConnectionStateChanged(BluetoothDevice d,int state){if(!active)return;if(state==2){host=d;info.setText("Connected · "+d.getName());}if(state==0&&d.equals(host)){host=null;info.setText("Disconnected");}}
+           }))info.setText("HID registration failed");}catch(Exception e){info.setText("HID unavailable");}}
+           },BluetoothProfile.HID_DEVICE);if(!ok)info.setText("Bluetooth HID not supported");else Home.ui.postDelayed(()->{if(active&&dev==null)info.setText("HID unavailable on this device");},6000);
+           }catch(Exception e){info.setText("Bluetooth unavailable");}}
+           void pick(){try{ArrayList<BluetoothDevice> devices=new ArrayList<>(BluetoothAdapter.getDefaultAdapter().getBondedDevices());String[] names=new String[devices.size()];for(int i=0;i<names.length;i++)names[i]=devices.get(i).getName();
+           if(names.length==0){info.setText("Pair your computer first");return;}
+           info.setText("Select a paired computer");new AlertDialog.Builder(h).setTitle("Bluetooth target").setItems(names,(d,i)->{try{info.setText(dev.connect(devices.get(i))?"Connecting…":"Connection refused");}catch(Exception ex){info.setText("Cannot connect");}}).show();}catch(Exception ignored){}}
+           void stop(){active=false;try{if(dev!=null){if(host!=null)dev.disconnect(host);dev.unregisterApp();BluetoothAdapter.getDefaultAdapter().closeProfileProxy(BluetoothProfile.HID_DEVICE,dev);}}catch(Exception ignored){}dev=null;host=null;info.setText("Remote off");}
+          }
+          END
+          cat > Wire.java <<'END'
+          package org.iron.link;
+          import javax.net.ssl.*;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import java.io.*;
+          import java.util.*;
+          import java.net.Socket;
+          import java.nio.charset.StandardCharsets;
+          
+          final class Wire {
+           static final int PORT=42839, LIMIT=2097152;
+           static final long MAX=2147483648L;
+           static SSLContext context(final PrivateKey key, final X509Certificate cert)throws Exception {
+            X509KeyManager km=new X509KeyManager(){
+             public String[] getClientAliases(String t,Principal[] p){return "RSA".equals(t)?new String[]{"iron"}:null;}
+             public String[] getServerAliases(String t,Principal[] p){return getClientAliases(t,p);}
+             public String chooseClientAlias(String[] t,Principal[] p,Socket s){return Arrays.asList(t).contains("RSA")?"iron":null;}
+             public String chooseServerAlias(String t,Principal[] p,Socket s){return "RSA".equals(t)?"iron":null;}
+             public PrivateKey getPrivateKey(String a){return key;}
+             public X509Certificate[] getCertificateChain(String a){return new X509Certificate[]{cert};}
+            };
+            // Self-signed device identities. Both people must verify the pair before data flows.
+            X509TrustManager tm=new X509TrustManager(){
+             public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+             public void checkClientTrusted(X509Certificate[] c,String s)throws java.security.cert.CertificateException{
+              if(c==null||c.length!=1||!c[0].getPublicKey().getAlgorithm().equals("RSA"))throw new java.security.cert.CertificateException();
+             }
+             public void checkServerTrusted(X509Certificate[] c,String s)throws java.security.cert.CertificateException{checkClientTrusted(c,s);}
+            };
+            SSLContext ctx=SSLContext.getInstance("TLS");ctx.init(new KeyManager[]{km},new TrustManager[]{tm},new SecureRandom());return ctx;
+           }
+           static String code(SSLSocket s)throws Exception{
+            s.setEnabledProtocols(new String[]{"TLSv1.2"});
+            s.setEnabledCipherSuites(new String[]{"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"});
+            if(!s.getUseClientMode())s.setNeedClientAuth(true);
+            s.setSoTimeout(15000);s.startHandshake();
+            SSLSession ss=s.getSession();
+            byte[] a=ss.getLocalCertificates()[0].getPublicKey().getEncoded(),b=ss.getPeerCertificates()[0].getPublicKey().getEncoded();
+            if(Arrays.equals(a,b))throw new IOException("Choose another device");
+            MessageDigest hash=MessageDigest.getInstance("SHA-256");hash.update(s.getUseClientMode()?a:b);hash.update(s.getUseClientMode()?b:a);
+            byte[] d=hash.digest();StringBuilder z=new StringBuilder();
+            for(int i=0;i<8;i++){if(i>0&&i%2==0)z.append(' ');z.append(String.format(Locale.US,"%02X",d[i]&255));}
+            return z.toString();
+           }
+           final DataInputStream in; final DataOutputStream out;
+           Wire(InputStream i,OutputStream o){in=new DataInputStream(new BufferedInputStream(i));out=new DataOutputStream(new BufferedOutputStream(o));}
+           synchronized void send(int tag,byte[] data)throws IOException{
+            if(data.length>LIMIT)throw new IOException("Too large");
+            out.writeByte(tag);out.writeInt(data.length);out.write(data);out.flush();
+           }
+           void text(int t,String v)throws IOException{send(t,v.getBytes(StandardCharsets.UTF_8));}
+           int tag()throws IOException{return in.readUnsignedByte();}
+           byte[] read()throws IOException{int n=in.readInt();if(n<0||n>LIMIT)throw new IOException("Invalid size");byte[] b=new byte[n];in.readFully(b);return b;}
+           static String name(String n){
+            n=n.replaceAll("[^\\p{L}\\p{N} ._()-]","_").trim();
+            if(n.isEmpty()||n.startsWith("."))n="Iron-"+n;
+            return n.substring(0,Math.min(n.length(),70));
+           }
+           void upload(InputStream src)throws Exception{
+            byte[] buf=new byte[65536];int n;long size=0;MessageDigest h=MessageDigest.getInstance("SHA-256");
+            while((n=src.read(buf))!=-1){size+=n;if(size>MAX)throw new IOException("File exceeds 2 GiB");h.update(buf,0,n);send(6,Arrays.copyOf(buf,n));}
+            send(7,h.digest());
+           }
+           static class Sink {
+            long count;final long expected;final OutputStream dst;final MessageDigest h;
+            Sink(OutputStream out,long size)throws Exception{dst=out;expected=size;h=MessageDigest.getInstance("SHA-256");}
+            void chunk(byte[] b)throws IOException{count+=b.length;if(count>MAX||expected>=0&&count>expected)throw new IOException("Size mismatch");dst.write(b);h.update(b);}
+            void finish(byte[] digest)throws IOException{dst.flush();if((expected>=0&&count!=expected)||!MessageDigest.isEqual(h.digest(),digest))throw new IOException("Integrity check failed");}
+           }
+          }
+          END
+          cat > AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.iron.link" android:versionCode="1" android:versionName="1.0-test">
+           <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="30"/>
+           <uses-permission android:name="android.permission.INTERNET"/>
+           <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+           <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+           <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+           <uses-permission android:name="android.permission.BLUETOOTH"/>
+           <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
+           <application android:label="Iron Connect" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@drawable/icon" android:usesCleartextTraffic="false">
+            <activity android:name=".Home" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|smallestScreenSize">
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            </activity>
+            <service android:name=".Home$Link" android:exported="false" android:foregroundServiceType="connectedDevice|mediaProjection"/>
+            <service android:name=".Home$Alerts" android:label="Iron Connect alerts" android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+            </service>
+           </application>
+          </manifest>
+          END
+          cat > icon.xml <<'END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+          <path android:fillColor="#102336" android:pathData="M0,0H48V48H0Z"/>
+          <path android:strokeColor="#77E4CC" android:strokeWidth="4" android:strokeLineCap="round" android:fillColor="#00000000" android:pathData="M20,18L26,12C35,3 45,14 36,23L30,29M28,30L22,36C13,45 3,34 12,25L18,19M18,30L30,18"/>
+          </vector>
+          END
+          mv icon.xml res/drawable/
+      - name: Build and sign APK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          PLATFORM=$(find "$SDK/platforms" -maxdepth 2 -name android.jar | sort -V | tail -1)
+          BT=$(find "$SDK/build-tools" -maxdepth 2 -name aapt2 | sort -V | tail -1 | xargs dirname)
+          test -f "$PLATFORM"
+          test -x "$BT/d8"
+          test -x "$BT/apksigner"
+          "$BT/aapt2" compile --dir res -o build/res.zip
+          "$BT/aapt2" link -I "$PLATFORM" --manifest AndroidManifest.xml -o build/unsigned.apk --java build build/res.zip
+          javac -encoding UTF-8 -source 8 -target 8 -cp "$PLATFORM" -d build/classes Home.java Wire.java Hid.java build/org/iron/link/R.java
+          "$BT/d8" --min-api 29 --lib "$PLATFORM" --output build/dex $(find build/classes -name '*.class')
+          (cd build/dex && zip -j ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
+          keytool -genkeypair -keystore build/test-key.jks -storepass android -keypass android -alias ironfist -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Iron Connect Test"
+          "$BT/apksigner" sign --ks build/test-key.jks --ks-pass pass:android --key-pass pass:android --out Iron-Connect-v1.apk build/aligned.apk
+          "$BT/apksigner" verify --verbose Iron-Connect-v1.apk
+          "$BT/aapt2" dump badging Iron-Connect-v1.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iron-Connect-v1-APK
+          path: Iron-Connect-v1.apk
+          if-no-files-found: error
+          
