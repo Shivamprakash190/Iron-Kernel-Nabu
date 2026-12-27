@@ -36,3 +36,9 @@ done
 ```
 
 No device settings were changed in this review.
+
+## Device-confirmed preferences and 1.1 scope
+
+The crDroid 17.0 settings sample confirms stacked media below brightness (3), rounded-square slider (2), slider and tile haptics enabled, card panel (0), smooth rounded-square tiles (1), labels visible, usage visible, ringer hidden and edit, power and settings footer buttons enabled. Status bar brightness is on when unlocked and off on the lock screen. Minimum refresh preference is 120 Hz. This does not measure actual refresh or game FPS.
+
+Iron Sliders 1.1 beta retains the stacked rounded tracks and adds rate-limited drag ticks and event-driven music volume updates. Haptics depend on hardware and Android preferences. Other panel and display preferences are reference points only. No refresh-rate override. Test signing keys are per build. Disable the prior module and remove the previous test APK before installing. The System UI hook is limited to Android 13. Physical tests pending.
