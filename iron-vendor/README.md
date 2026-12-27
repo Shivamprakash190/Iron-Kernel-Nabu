@@ -1,4 +1,4 @@
-# Iron Vendor — Alpha 1 (Nabu / ArrowOS Android 13.1)
+# Iron Vendor — Alpha 2 (Nabu / ArrowOS Android 13.1)
 
 **Status: source-only engineering preview. NOT a flashable package and NOT an Android HAL build.**
 No partition image is provided. No device is flashed, no firmware is replaced, and no thermal, charger, security or verified-boot configuration is modified.
@@ -20,6 +20,19 @@ No partition image is provided. No device is flashed, no firmware is replaced, a
 
 The regression harness extracts the exact patched functions and compiles them in a mock host environment. It does **not** test Android headers, Binder service registration, actual touch hardware, kernel sysfs access, SELinux or device power. No power savings or gaming FPS improvements are claimed.
 
+## Alpha 2 implemented changes
+
+| Feature | Source / attribution | Expected behavior | Status |
+|---|---|---|---|
+| Battery Saver aware wake boost | Iron Vendor modification of ArrowOS Power.cpp/Power.h | Android LOW_POWER mode suppresses this HAL's optional screen-on interaction boost; existing finite boost is not canceled | Host mock regression passed |
+| Duplicate wake suppression | Iron Vendor modification of ArrowOS Power.cpp/Power.h | Repeated INTERACTIVE=true does not request another boost; display notifications are still forwarded for retry | Host mock regression passed |
+| Normal operation recovery | Iron Vendor modification of ArrowOS Power.cpp/Power.h | Next real screen-on transition restores the normal boost after exiting Battery Saver; mode state is protected by a mutex | Host mock regression passed |
+| Source service inventory | Iron Vendor audit of ArrowOS BoardConfig.mk, device.mk and init files | Detect system-side HAL and existing vendor overrides; no service removed | Source audit passed |
+
+No frequency, governor, GPU, charging, thermal, refresh-rate or security settings are modified by Alpha 2. LOW_POWER is recognized when the Android framework supplies the mode; until received, default behavior is normal. Battery drain, responsiveness and VMAX compatibility on a real device remain unmeasured. Existing sustained/fixed-performance paths are not changed; they require actual perf HAL verification, because the baseline currently passes a null hint data pointer for both enable and disable.
+
+See [source audit and VMAX compatibility review](docs/source-audit-alpha2.md).
+
 ## Reproduce source verification
 
 From this repository's root, run the branch-specific GitHub Actions workflow or apply the patch in an Android 13.1 ArrowOS source checkout. With a pristine pinned device tree:
@@ -27,7 +40,10 @@ From this repository's root, run the branch-specific GitHub Actions workflow or 
 ```sh
 git -C device/xiaomi/nabu apply --check "$PWD/iron-vendor/patches/0001-power-display-touch-reliability.patch"
 git -C device/xiaomi/nabu apply "$PWD/iron-vendor/patches/0001-power-display-touch-reliability.patch"
+git -C device/xiaomi/nabu apply --check "$PWD/iron-vendor/patches/0002-saver-aware-wake-boost.patch"
+git -C device/xiaomi/nabu apply "$PWD/iron-vendor/patches/0002-saver-aware-wake-boost.patch"
 python3 iron-vendor/tests/test_power.py device/xiaomi/nabu
+python3 iron-vendor/tools/audit_source.py device/xiaomi/nabu
 ```
 
 The paths assume this repo's iron-vendor directory is available at the current working directory and the pinned ArrowOS device tree at device/xiaomi/nabu.
@@ -42,4 +58,4 @@ The paths assume this repo's iron-vendor directory is available at the current w
 
 ## Release policy
 
-No proprietary vendor/odm blobs are redistributed by this branch. No automatic flashing. Alpha 1 artifacts are source patches and tests only. Keep normal mode and native thermal/charging protections intact. A real vendor/ROM image remains blocked on matching build dependencies and device validation.
+No proprietary vendor/odm blobs are redistributed by this branch. No automatic flashing. Alpha 2 artifacts are source patches, tests and audit reports only. Keep normal mode and native thermal/charging protections intact. A real vendor/ROM image remains blocked on matching build dependencies and device validation.

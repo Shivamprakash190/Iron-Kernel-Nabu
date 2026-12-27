@@ -1,0 +1,78 @@
+diff --git a/power/Power.cpp b/power/Power.cpp
+index 069b235..bff3f9a 100644
+--- a/power/Power.cpp
++++ b/power/Power.cpp
+@@ -65,6 +65,7 @@ void setInteractive(bool interactive) {
+ }
+ 
+ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
++    std::lock_guard<std::mutex> guard(mModeLock);
+     LOG(INFO) << "Power setMode: " << static_cast<int32_t>(type) << " to: " << enabled;
+     switch(type){
+         case Mode::DOUBLE_TAP_TO_WAKE: {
+@@ -88,6 +89,10 @@ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
+             break;
+         }
+         case Mode::LOW_POWER:
++            // Battery Saver only gates our optional wake boost. Do not rewrite
++            // CPU/GPU limits or contend with a kernel/profile controller.
++            mLowPower = enabled;
++            break;
+         case Mode::LAUNCH:
+         case Mode::EXPENSIVE_RENDERING:
+         case Mode::DEVICE_IDLE:
+@@ -100,13 +105,18 @@ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
+         case Mode::VR:
+             LOG(INFO) << "Mode " << static_cast<int32_t>(type) << "Not Supported";
+             break;
+-        case Mode::INTERACTIVE:
++        case Mode::INTERACTIVE: {
++            bool enteringInteractive = enabled && (!mInteractiveKnown || !mInteractive);
++            mInteractiveKnown = true;
++            mInteractive = enabled;
++            // Still forward duplicate display state notifications: an earlier
++            // sysfs write may have failed and needs a chance to retry.
+             setInteractive(enabled);
+-            // A display-off transition must not request a CPU interaction boost.
+-            if (enabled) {
++            if (enteringInteractive && !mLowPower) {
+                 power_hint(POWER_HINT_INTERACTION, NULL);
+             }
+             break;
++        }
+         case Mode::SUSTAINED_PERFORMANCE:
+         case Mode::FIXED_PERFORMANCE:
+             power_hint(POWER_HINT_SUSTAINED_PERFORMANCE, NULL);
+@@ -122,6 +132,7 @@ ndk::ScopedAStatus Power::isModeSupported(Mode type, bool* _aidl_return) {
+     LOG(INFO) << "Power isModeSupported: " << static_cast<int32_t>(type);
+ 
+     switch(type){
++        case Mode::LOW_POWER:
+         case Mode::INTERACTIVE:
+         case Mode::SUSTAINED_PERFORMANCE:
+         case Mode::FIXED_PERFORMANCE:
+diff --git a/power/Power.h b/power/Power.h
+index 5b8ac4d..f0c43b9 100644
+--- a/power/Power.h
++++ b/power/Power.h
+@@ -31,6 +31,7 @@
+ #define ANDROID_HARDWARE_POWER_POWER_H
+ 
+ #include <aidl/android/hardware/power/BnPower.h>
++#include <mutex>
+ #include "power-common.h"
+ 
+ #include <vendor/xiaomi/hardware/touchfeature/1.0/ITouchFeature.h>
+@@ -52,6 +53,12 @@ class Power : public BnPower {
+         ndk::ScopedAStatus isModeSupported(Mode type, bool* _aidl_return) override;
+         ndk::ScopedAStatus setBoost(Boost type, int32_t durationMs) override;
+         ndk::ScopedAStatus isBoostSupported(Boost type, bool* _aidl_return) override;
++
++    private:
++        std::mutex mModeLock;
++        bool mLowPower = false;
++        bool mInteractiveKnown = false;
++        bool mInteractive = false;
+ };
+ 
+ }  // namespace impl
