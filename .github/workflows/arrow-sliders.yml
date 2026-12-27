@@ -32,7 +32,7 @@ jobs:
           echo '<resources><string-array name="scope"><item>com.android.systemui</item></string-array></resources>' > res/values/scope.xml
           echo '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#ffb2c9ec" android:pathData="M2,6h12v4H2z M15,4h2v8h-2z M18,6h4v4h-4z M2,14h5v4H2z M8,12h2v8H8z M11,14h11v4H11z"/></vector>' > res/drawable/controls.xml
           aapt2 compile --dir res -o res.zip
-          aapt2 link -o raw.apk -I "$J" --manifest AndroidManifest.xml --java gen -A assets --version-code 1 --version-name 1.0-beta res.zip
+          aapt2 link -o raw.apk -I "$J" --manifest AndroidManifest.xml --java gen -A assets --version-code 2 --version-name 1.1-beta res.zip
           # Compile-only Xposed ABI. LSPosed supplies the real classes at runtime.
           X=de.robv.android.xposed
           echo "package $X; public interface IXposedHookLoadPackage { void handleLoadPackage($X.callbacks.XC_LoadPackage.LoadPackageParam p) throws Throwable; }" > /tmp/IXposedHookLoadPackage.java
@@ -49,13 +49,13 @@ jobs:
           PASS=$(openssl rand -hex 20)
           export PASS
           keytool -genkeypair -alias test -keystore /tmp/iron.p12 -storepass:env PASS -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Iron Sliders Test"
-          apksigner sign --ks /tmp/iron.p12 --ks-pass env:PASS --out Iron-Sliders-Arrow13.apk aligned.apk
-          apksigner verify --verbose Iron-Sliders-Arrow13.apk
-          aapt dump badging Iron-Sliders-Arrow13.apk
-          unzip -p Iron-Sliders-Arrow13.apk assets/xposed_init | grep -Fx dev.iron.sliders.Hook
-          sha256sum Iron-Sliders-Arrow13.apk
+          apksigner sign --ks /tmp/iron.p12 --ks-pass env:PASS --out Iron-Sliders-Arrow13-v1.1.apk aligned.apk
+          apksigner verify --verbose Iron-Sliders-Arrow13-v1.1.apk
+          aapt dump badging Iron-Sliders-Arrow13-v1.1.apk
+          unzip -p Iron-Sliders-Arrow13-v1.1.apk assets/xposed_init | grep -Fx dev.iron.sliders.Hook
+          sha256sum Iron-Sliders-Arrow13-v1.1.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Iron-Sliders-Arrow13
-          path: sliders/Iron-Sliders-Arrow13.apk
+          path: sliders/Iron-Sliders-Arrow13-v1.1.apk
           if-no-files-found: error
