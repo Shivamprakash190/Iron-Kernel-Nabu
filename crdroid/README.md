@@ -27,3 +27,7 @@ The tester reached Termux and reported `uname -r` = `4.14.357-perf-gf3f07e3a4178
 ## A2 root confirmation — 2026-12-27
 
 The tester reported working su after force-stopping apps. The cause of the initial failure is unknown. Termux opened a root shell and /system/bin/su returned uid=0(root), gid=0(root), context=u:r:ksu:s0. The privileged getenforce check returned Enforcing. This confirms root and SELinux mode for the reported session. Reboot persistence and hardware testing remain unverified.
+
+### A2 snapshot at 12 minutes uptime
+
+The tester reported the matching A2 release with root and SELinux enforcing. Load averages were 3.54, 3.25 and 2.16. Battery readings were 76%, 29.5 °C, current_now 986815 µA and voltage_now 3966054 µV. Charging state and workload were not recorded. KGSL exposed 257, 345, 427, 499.2, 585 and 675 MHz, matching the earlier frequency list. This sample does not measure sustained GPU clocks, frame rate, battery life or stability under load.
