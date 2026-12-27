@@ -23,3 +23,7 @@ A private 128 MiB v3 boot test image was assembled from the matching original wi
 ## A2 device boot report — 2026-12-27
 
 The tester reached Termux and reported `uname -r` = `4.14.357-perf-gf3f07e3a4178-dirty`, matching the A2 release. This supersedes the earlier pending boot status. Unprivileged `getenforce` returned permission denied. SELinux mode, BakaSU manager access, root grants, hardware behavior and persistence across reboot remain unverified.
+
+## A2 root confirmation — 2026-12-27
+
+The tester reported working su after force-stopping apps. The cause of the initial failure is unknown. Termux opened a root shell and /system/bin/su returned uid=0(root), gid=0(root), context=u:r:ksu:s0. The privileged getenforce check returned Enforcing. This confirms root and SELinux mode for the reported session. Reboot persistence and hardware testing remain unverified.
