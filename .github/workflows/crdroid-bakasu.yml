@@ -1,9 +1,12 @@
-name: crDroid Nabu BakaSU A1
+name: crDroid Nabu BakaSU A2
 on:
   push:
     branches: [crdroid-nabu-bakasu]
-    paths: ['crdroid/**', '.github/workflows/crdroid-bakasu.yml']
+    paths: ['crdroid/nabu.config.xz.b64', '.github/workflows/crdroid-bakasu.yml']
   workflow_dispatch:
+concurrency:
+  group: crdroid-nabu-bakasu-build
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -110,6 +113,9 @@ jobs:
           p.write_text(s)
           print('BakaSU manual hook source edits applied.')
           PY
+          # Bound concurrent ThinLTO backends on hosted runners.
+          grep -q -- '--thinlto-cache-dir=.thinlto-cache' kernel/Makefile
+          sed -i '/--thinlto-cache-dir=/s/$/ --thinlto-jobs=2/' kernel/Makefile
           git -C kernel diff --check
           git -C kernel diff > crdroid.patch
       - name: Install dependencies
@@ -122,7 +128,7 @@ jobs:
             clang-18 lld-18 llvm-18 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi bc bison flex \
             libssl-dev libelf-dev libncurses-dev device-tree-compiler ccache curl xxd
-      - name: Configure and compile kernel only
+      - name: Check Nabu configuration and compile BakaSU
         shell: bash
         run: |
           set -euo pipefail
@@ -132,14 +138,14 @@ jobs:
           mkdir -p out
           cp ../stock.config out/.config
           scripts/config --file out/.config \
-            -e KSU -e KSU_MANUAL_HOOK -d KSU_TRACEPOINT_HOOK -d KSU_SUSFS \
+            -e THINLTO -e KSU -e KSU_MANUAL_HOOK -d KSU_TRACEPOINT_HOOK -d KSU_SUSFS \
             -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK -e KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
             -e KSU_MANUAL_HOOK_AUTO_INPUT_HOOK -e KALLSYMS -e KALLSYMS_ALL \
             -d KSU_DEBUG -d KSU_DISABLE_MANAGER -d KSU_DISABLE_POLICY
           args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- SHELL=/bin/bash)
           make "${args[@]}" olddefconfig 2>&1 | tee ../config.log
           scripts/diffconfig ../stock.config out/.config | tee ../changes.txt
-          for opt in KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
+          for opt in LTO_CLANG THINLTO KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
             grep -Fx "CONFIG_${opt}=y" out/.config
           done
           if grep -Eq '^CONFIG_(KSU_SUSFS|KSU_TRACEPOINT_HOOK|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY|KSU_DEBUG)=[ym]' out/.config; then exit 1; fi
@@ -147,8 +153,29 @@ jobs:
           grep -qx CONFIG_SECURITY_SELINUX=y out/.config
           make "${args[@]}" -j"$(nproc)" fs/stat.o fs/open.o fs/exec.o kernel/reboot.o init/version.o security/selinux/avc.o 2>&1 | tee ../hooks.log
           make "${args[@]}" -j"$(nproc)" drivers/kernelsu/ 2>&1 | tee ../bakasu.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nabu-A2-prelink
+          include-hidden-files: true
+          path: |
+            *.log
+            *.patch
+            *.txt
+            kernel/out/.config
+      - name: Link Nabu kernel with two ThinLTO workers
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH=/usr/lib/llvm-18/bin:$PATH
+          cd kernel
+          args=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- SHELL=/bin/bash)
+          free -h
+          df -h .
           make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee ../build.log
-          grep -w ksu_handle_execveat out/System.map
+          # LLVM may inline individual hook functions. Check the linked kernel and the input bitcode.
+          llvm-nm --defined-only out/drivers/kernelsu/built-in.a > ../bakasu-symbols.txt
+          grep -w ksu_handle_execveat ../bakasu-symbols.txt
+          grep -m 5 -E ' [Tt] ksu_' out/System.map
           make "${args[@]}" -s kernelrelease | tee ../release.txt
           gzip -n -c out/arch/arm64/boot/Image > ../Image.gz
           gzip -t ../Image.gz
@@ -157,7 +184,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: crDroid-Nabu-BakaSU-A1-NOT-FLASHABLE
+          name: crDroid-Nabu-BakaSU-A2-NOT-FLASHABLE
           include-hidden-files: true
           path: |
             *.txt
