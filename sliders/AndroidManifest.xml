@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.iron.sliders">
+ <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33"/>
+ <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+ <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+ <application android:label="Iron Sliders" android:icon="@drawable/controls" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+  <meta-data android:name="xposedmodule" android:value="true"/>
+  <meta-data android:name="xposeddescription" android:value="ArrowOS 13 • Add media volume below brightness in expanded Quick Settings."/>
+  <meta-data android:name="xposedminversion" android:value="93"/>
+  <meta-data android:name="xposedscope" android:resource="@array/scope"/>
+  <activity android:name=".Panel" android:exported="true" android:excludeFromRecents="true" android:theme="@android:style/Theme.Material.Dialog.NoActionBar">
+    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <service android:name=".Tile" android:label="Iron Sliders" android:icon="@drawable/controls" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
+    <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+  </service>
+ </application>
+</manifest>
