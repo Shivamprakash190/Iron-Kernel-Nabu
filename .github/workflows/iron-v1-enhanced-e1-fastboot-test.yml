@@ -1,0 +1,142 @@
+name: Iron V1 Enhanced E1 temporary boot image
+on:
+  push:
+    branches: [v1-enhanced]
+    paths: ['.github/workflows/iron-v1-enhanced-e1-fastboot-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch immutable reference and AVB tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p ref scratch reports
+          gh release download vB24-beta --repo Shivamprakash190/Iron-Kernel-Nabu --pattern IronFist-B24-Working-boot.img --dir ref
+          printf '%s\n' '700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63  ref/IronFist-B24-Working-boot.img' | sha256sum -c -
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/LineageOS/android_external_avb/fcf79925eb230fd8b773bec492659025b3a3d1da/avbtool.py -o avbtool.py
+          test "$(git hash-object avbtool.py)" = da9d77002e3432291790ca3e497ee4df98d909f8
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52293082113
+          name: IronV1-Enhanced-E1-ZRAM-DEDUP-NOT-FLASHABLE
+          path: candidate
+      - name: Construct experimental test container without modifying reference
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct,hashlib
+          ref=Path('ref/IronFist-B24-Working-boot.img').read_bytes()
+          files=list(Path('candidate').rglob('Image'))
+          assert len(files)==1,files
+          new=files[0].read_bytes()
+          assert hashlib.sha256(new).hexdigest()=='d875c83d4eb40e6f6ddfd3356297648c3fac41942968f144e3026a373317f2c1'
+          assert new[56:60]==b'ARMd' and ref[:8]==b'ANDROID!'
+          assert b'Linux version 4.14.180-IronV1-Enhanced-E1 ' in new
+          assert Path('candidate/kernel-release.txt').read_text().strip()=='4.14.180-IronV1-Enhanced-E1'
+          cfg=Path('candidate/kernel/out/.config').read_text().splitlines()
+          assert 'CONFIG_ZRAM_DEDUP=y' in cfg and 'CONFIG_CRYPTO_LZ4=y' in cfg
+          assert 'CONFIG_LOCALVERSION="-IronV1-Enhanced-E1"' in cfg
+          assert 'CONFIG_KSU=y' in cfg
+          # Validate the embedded kernel configuration too if IKCONFIG was enabled.
+          if 'CONFIG_IKCONFIG=y' in cfg:
+              import gzip
+              a=new.index(b'IKCFG_ST')+8
+              z=new.index(b'IKCFG_ED',a)
+              embedded=gzip.decompress(new[a:z]).decode().splitlines()
+              assert 'CONFIG_ZRAM_DEDUP=y' in embedded and 'CONFIG_LOCALVERSION="-IronV1-Enhanced-E1"' in embedded
+          print('E1 kernel SHA-256, release and build configuration verified; kernel bytes:',len(new))
+          oldk,r,os,h=struct.unpack_from('<4I',ref,8)
+          assert struct.unpack_from('<I',ref,40)[0]==3 and h==1580
+          assert oldk==37515776 and r==26841504
+          align=lambda n:(n+4095)//4096*4096
+          pad=lambda b:b+bytes(align(len(b))-len(b))
+          ram=ref[4096+align(oldk):4096+align(oldk)+r]
+          assert hashlib.sha256(ram).hexdigest()=='bce73bb7267d58be0feeccfd82f0dbeb77fb709e807613fa19be21ab1d30d8a8'
+          head=bytearray(ref[:4096]); struct.pack_into('<I',head,8,len(new))
+          payload=bytes(head)+pad(new)+pad(ram)
+          assert len(payload)==4096+align(len(new))+align(r) and len(payload)<134217728-65536
+          Path('scratch/boot.img').write_bytes(payload)
+          PY
+          # Create a fresh self-consistent unsigned descriptor, matching reference
+          # algorithm NONE; never claim it is trusted by a locked bootloader.
+          python3 avbtool.py add_hash_footer --image scratch/boot.img --partition_size 134217728 --partition_name boot --algorithm NONE --hash_algorithm sha256 --prop com.android.build.boot.os_version:13 --prop com.android.build.boot.fingerprint:Xiaomi/arrow_nabu/nabu:13/TQ1A.230105.001.A2/15592:userdebug/release-keys
+          python3 avbtool.py info_image --image scratch/boot.img | tee reports/container-avb-info.txt
+          python3 avbtool.py verify_image --image scratch/boot.img | tee reports/container-avb-verify.txt
+      - name: Independently validate reconstructed layout and preserved ramdisk
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct,hashlib,json
+          def sha(x): return hashlib.sha256(x).hexdigest()
+          ref=Path('ref/IronFist-B24-Working-boot.img').read_bytes()
+          b=Path('scratch/boot.img').read_bytes()
+          assert sha(ref)=='700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63'
+          assert len(b)==len(ref)==134217728 and b[:8]==b'ANDROID!' and b[-64:-60]==b'AVBf'
+          oldk,oldr,_,_=struct.unpack_from('<4I',ref,8)
+          k,r,_,header=struct.unpack_from('<4I',b,8)
+          new=list(Path('candidate').rglob('Image'))[0].read_bytes()
+          assert k==len(new) and r==oldr and header==1580
+          assert ref[:8]==b[:8] and ref[12:4096]==b[12:4096]
+          align=lambda n:(n+4095)//4096*4096
+          a_ram=ref[4096+align(oldk):4096+align(oldk)+r]
+          b_ram=b[4096+align(k):4096+align(k)+r]
+          assert a_ram==b_ram
+          assert sha(b[4096:4096+k])=='d875c83d4eb40e6f6ddfd3356297648c3fac41942968f144e3026a373317f2c1'
+          _,_,extent,offset,size=struct.unpack_from('>IIQQQ',b,len(b)-60)
+          assert extent==4096+align(k)+align(r) and extent<=offset and offset+size<=len(b)-64
+          assert b[offset:offset+4]==b'AVB0'
+          report={'reference_sha256':sha(ref),'test_container_sha256':sha(b),'partition_bytes':len(b),'kernel_bytes':k,'ramdisk_sha256':sha(b_ram),'payload_end':extent,'vbmeta_offset':offset,'vbmeta_size':size,'avb_algorithm':'NONE','kernel_sha256':sha(new),'kernel_release':'4.14.180-IronV1-Enhanced-E1','structural_test_passed':True,'flash_approved':False,'limitations':['Self-consistency only; unsigned, no proof of device trust or parent vbmeta compatibility.','Experimental image for temporary fastboot boot only; no device accessed or modified.','Physical bootloader status, root and hardware validation pending.']}
+          Path('reports/container-structure.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Stage validated experimental image with checksum and limitations
+        run: |
+          set -euo pipefail
+          mkdir -p deliver
+          cp scratch/boot.img deliver/IronV1-Enhanced-E1-test.img
+          cp reports/container-structure.json reports/container-avb-info.txt reports/container-avb-verify.txt deliver/
+          cd deliver
+          sha256sum IronV1-Enhanced-E1-test.img > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat > README.txt <<'EOF'
+          IRON V1 ENHANCED E1 — EXPERIMENTAL TEMPORARY BOOT ONLY
+          Xiaomi Pad 5 (nabu), ArrowOS Android 13, exact working V1 B24 ramdisk.
+          Kernel: 4.14.180-IronV1-Enhanced-E1, successful run 52293082113.
+          Source: ArrowOS 1f9fa708d7f57bf5c4b62329c3129b47ac538af6.
+          E1 enables existing ZRAM dedup with V1 LZ4, touch and pinned BakaSU.
+          It does not contain VMAX code or a new profile module; installed
+          V1 auto-profiles compatibility requires a physical test.
+          SELinux policy preserved; forced permissive command line removed.
+          Structural diagnostics and SHA-256 verification only. AVB algorithm NONE;
+          not authenticated by the device's trusted signing key. Bootloader and
+          live vendor compatibility, root, charging and performance untested.
+          Do not use on a locked bootloader, another model or mismatched ROM/vendor.
+          Verify current bootloader state and recovery path before testing.
+          IronV1-Enhanced-E1-test.img is for fastboot boot ONLY, never fastboot flash.
+          Do not change vbmeta, verification policy, slot or partitions.
+          Temporary boot may still run Android and write ordinary user data; back up.
+          Extract the IMG and run: fastboot boot IronV1-Enhanced-E1-test.img
+          Check fastboot getvar product = nabu and confirm unlocked first.
+          If fastboot rejects the image, stop; do not bypass device security.
+          If it freezes, force restart to the existing working boot image.
+          This is not a stable release or a flashable ZIP.
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IronV1-Enhanced-E1-TEMPORARY-BOOT-ONLY
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove runner-local image regardless of outcome
+        if: always()
+        run: rm -f scratch/boot.img deliver/IronV1-Enhanced-E1-test.img
