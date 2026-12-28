@@ -27,7 +27,7 @@ public final class Panel extends Activity {
   GradientDrawable bg=new GradientDrawable();bg.setColor(0xfa191f2b);bg.setCornerRadius(dip(26));
   box.setBackground(bg);box.setPadding(dip(22),dip(17),dip(22),dip(18));
   LinearLayout title=new LinearLayout(this);title.setGravity(Gravity.CENTER_VERTICAL);
-  title.addView(text("Iron Sliders",20,0xfff1f5ff),new LinearLayout.LayoutParams(0,-2,1));
+  title.addView(text("Iron Sliders 1.3",20,0xfff1f5ff),new LinearLayout.LayoutParams(0,-2,1));
   TextView close=text("×",26,Controls.BLUE);close.setContentDescription("Close");close.setGravity(Gravity.CENTER);
   close.setOnClickListener(v->finish());title.addView(close,dip(48),dip(48));box.addView(title);
   brightness=new SeekBar(this);Controls.style(brightness);brightness.setMin(1);brightness.setMax(255);
@@ -61,7 +61,7 @@ public final class Panel extends Activity {
   boolean write=Settings.System.canWrite(this),adaptive=auto();
   brightness.setProgress(Math.max(1,Math.min(255,Settings.System.getInt(getContentResolver(),Settings.System.SCREEN_BRIGHTNESS,128))));
   brightness.setEnabled(write&&!adaptive);brightness.setAlpha(brightness.isEnabled()?1f:.45f);
-  help.setText(!write?"Allow changes to system settings to use brightness in this window.":adaptive?"Adaptive brightness is on. Turn it off in Display settings to use this slider.":"Open both sliders from a Quick Settings tile. For inline controls on ArrowOS 13, enable Iron Sliders in LSPosed for System UI only.");
+  help.setText(!write?"Allow changes to system settings to use brightness in this window.":adaptive?"Adaptive brightness is on. Turn it off in Display settings to use this slider.":"This is the popup. For bottom sliders, enable Iron Sliders in Vector for System UI only, reboot and fully expand Quick Settings.");
   action.setText(!write?"Allow brightness control":adaptive?"Display settings":"Add Quick Settings tile");
   help.setVisibility(quick&&write&&!adaptive?View.GONE:View.VISIBLE);action.setVisibility(help.getVisibility());
  }
