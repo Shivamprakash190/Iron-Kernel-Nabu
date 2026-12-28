@@ -403,7 +403,9 @@ jobs:
           Path('deliver/IronV1-Enhanced-E2-test.img').write_bytes(img)
           PY
           python3 avbtool.py add_hash_footer --image deliver/IronV1-Enhanced-E2-test.img --partition_size 134217728 --partition_name boot --algorithm NONE --hash_algorithm sha256 --prop com.android.build.boot.os_version:13 --prop com.android.build.boot.fingerprint:Xiaomi/arrow_nabu/nabu:13/TQ1A.230105.001.A2/15592:userdebug/release-keys
-          python3 avbtool.py verify_image --image deliver/IronV1-Enhanced-E2-test.img | tee deliver/avb-verify.txt
+          ln deliver/IronV1-Enhanced-E2-test.img deliver/boot.img
+          python3 avbtool.py verify_image --image deliver/boot.img | tee deliver/avb-verify.txt
+          rm deliver/boot.img
           python3 - <<'PY'
           from pathlib import Path
           import struct,hashlib,json
