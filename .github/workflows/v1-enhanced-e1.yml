@@ -1,4 +1,4 @@
-name: Iron V1 Enhanced E1 - ZRAM dedup experiment
+name: Iron V1 Enhanced E1 - combined native features
 
 on:
   workflow_dispatch:
@@ -271,9 +271,10 @@ jobs:
             -e SECURITY_SELINUX -e SECURITY_SELINUX_DEVELOP \
             --set-str CMDLINE "ramoops_memreserve=4M"
           scripts/config --file out/.config -e ZRAM -e CRYPTO_LZ4 -e ZRAM_DEDUP
+          scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e TCP_CONG_WESTWOOD -e NET_SCH_FQ -e IOSCHED_BFQ -e CRYPTO_ZSTD
           args=(O=out ARCH=arm64 LOCALVERSION= CC="ccache clang --target=aarch64-linux-gnu" LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip HOSTCC=clang HOSTCXX=clang++ CROSS_COMPILE=/usr/bin/aarch64-linux-gnu- CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- SHELL=/bin/bash KCFLAGS=-fintegrated-as KAFLAGS=-fintegrated-as)
           make "${args[@]}" olddefconfig 2>&1 | tee ../config.log
-          for opt in ZRAM ZRAM_DEDUP CRYPTO_LZ4 KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
+          for opt in TCP_CONG_BBR TCP_CONG_WESTWOOD NET_SCH_FQ IOSCHED_BFQ CRYPTO_ZSTD ZRAM ZRAM_DEDUP CRYPTO_LZ4 KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
             grep -qx "CONFIG_${opt}=y" out/.config
           done
           ! grep -q '^CONFIG_KSU_SUSFS=y' out/.config
@@ -337,7 +338,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: IronV1-Enhanced-E1-ZRAM-DEDUP-NOT-FLASHABLE
+          name: IronV1-Enhanced-E1-COMBINED-NOT-FLASHABLE
           path: |
             source-commit.txt
             bakasu-commit.txt
