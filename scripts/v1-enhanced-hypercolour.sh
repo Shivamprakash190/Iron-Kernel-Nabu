@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Iron HyperColour E12 — manual, reversible ArrowOS 13 display trial.
+# Iron HyperColour E13 — manual, reversible ArrowOS 13 display trial.
 # Verified source: ArrowOS/android_frameworks_native arrow-13.0 blob
 # 0a498e2ba40dd3a2c2fba9ee7acedb3af8021cc1 (transaction 1022);
 # ArrowOS/android_frameworks_base arrow-13.0 DisplayTransformManager.java
@@ -11,7 +11,7 @@ STATE=/data/adb/iron-hypercolour
 TARGET=1.35
 if [ "$(id -u)" != 0 ]; then echo "Requires root"; exit 1; fi
 case "$(uname -r)" in
-  4.14.180-IronV1-Enhanced-E5|4.14.180-IronV1-Enhanced-E6|4.14.180-IronV1-Enhanced-E7|4.14.180-IronV1-Enhanced-E8|4.14.180-IronV1-Enhanced-E9|4.14.180-IronV1-Enhanced-E10|4.14.180-IronV1-Enhanced-E11|4.14.180-IronV1-Enhanced-E12) ;;
+  4.14.180-IronV1-Enhanced-E5|4.14.180-IronV1-Enhanced-E6|4.14.180-IronV1-Enhanced-E7|4.14.180-IronV1-Enhanced-E8|4.14.180-IronV1-Enhanced-E9|4.14.180-IronV1-Enhanced-E10|4.14.180-IronV1-Enhanced-E11|4.14.180-IronV1-Enhanced-E12|4.14.180-IronV1-Enhanced-E13) ;;
   *) echo "Unsupported kernel"; exit 1 ;;
 esac
 if [ "$(getprop ro.product.device)" != nabu ] && [ "$(getprop ro.product.vendor.device)" != nabu ]; then
