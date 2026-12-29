@@ -1,0 +1,41 @@
+name: Iron V1 Enhanced upstream compatibility audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [v1-enhanced]
+    paths: ['.github/workflows/v1-enhanced-upstream-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Fetch pinned vendor and stable sources
+        run: |
+          set -euxo pipefail
+          git init kernel
+          git -C kernel fetch --depth=1 https://github.com/ArrowOS-Devices/android_kernel_xiaomi_nabu.git 1f9fa708d7f57bf5c4b62329c3129b47ac538af6
+          git -C kernel checkout --detach FETCH_HEAD
+          git -C kernel fetch --depth=1 https://github.com/gregkh/linux.git refs/tags/v4.14.180:refs/tags/v4.14.180 refs/tags/v4.14.336:refs/tags/v4.14.336
+          test "$(git -C kernel rev-parse v4.14.336^{commit})" = c31e35278ea8f04f1dceadd77dca4dd7d47932a3
+      - name: Audit full stable delta without modifying vendor source
+        run: |
+          set -euxo pipefail
+          mkdir -p report
+          git -C kernel diff --stat v4.14.180 v4.14.336 > report/stable-stat.txt
+          git -C kernel diff --binary v4.14.180 v4.14.336 > report/stable.patch
+          git -C kernel diff --name-only v4.14.180 v4.14.336 > report/stable-paths.txt
+          if git -C kernel apply --check ../report/stable.patch > report/apply-check.txt 2>&1; then
+            echo CLEAN > report/result.txt
+          else
+            echo CONFLICTS_REQUIRE_REVIEW > report/result.txt
+          fi
+          cat report/result.txt
+          head -100 report/apply-check.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-414336-audit-NOT-FLASHABLE
+          path: report/
+          retention-days: 14
