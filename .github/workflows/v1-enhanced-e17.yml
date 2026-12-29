@@ -1,0 +1,747 @@
+name: Iron V1 Enhanced E17 - EXT4 journal and directory correctness
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [v1-enhanced]
+    paths: ['.github/workflows/v1-enhanced-e17.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    env:
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_COMPILERCHECK: content
+      KBUILD_BUILD_USER: IronFist
+      KBUILD_BUILD_HOST: Nabu
+      BAKASU_REF: 4ccbfff022d30158990098e915066f10dc273534
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60 install -y --no-install-recommends \
+            clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi bc bison flex \
+            libssl-dev libelf-dev libncurses-dev device-tree-compiler ccache curl xxd
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ironfist-arrow-clang14-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ironfist-arrow-clang14-
+      - name: Download original ArrowOS source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git init kernel
+          git -C kernel remote add origin https://github.com/ArrowOS-Devices/android_kernel_xiaomi_nabu.git
+          for attempt in 1 2 3; do
+            if git -C kernel fetch --depth=1 origin 1f9fa708d7f57bf5c4b62329c3129b47ac538af6; then
+              break
+            fi
+            test "$attempt" -lt 3
+            sleep 15
+          done
+          git -C kernel checkout --detach FETCH_HEAD
+          git -C kernel rev-parse HEAD > source-commit.txt
+          test "$(cat source-commit.txt)" = "1f9fa708d7f57bf5c4b62329c3129b47ac538af6"
+      - name: Apply eight B18 compatibility fixes
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root = Path('kernel')
+          def replace_once(s, old, new):
+              assert s.count(old) == 1, repr(old)
+              return s.replace(old, new, 1)
+          p = root / 'arch/arm64/kernel/vdso/gettimeofday.S'
+          s = p.read_text()
+          old = 'clock_gettime_return, shift=1'
+          assert s.count(old) == 3
+          p.write_text(s.replace(old, 'clock_gettime_return shift=1'))
+          p = root / 'arch/arm64/crypto/aes-modes.S'
+          s = p.read_text()
+          s, n = re.subn(r'(?m)^[ \t]*ldr[ \t]+q8,[ \t]*=0x30000000200000001[^\n]*$',
+                         '\tldr\tq8, 991f\n\tb\t992f\n\t.balign 16\n991:\n\t.octa 0x30000000200000001\n992:', s)
+          assert n == 1
+          p.write_text(s)
+          for symbol in ('memcpy', 'memmove', 'memset'):
+              p = root / f'arch/arm64/lib/{symbol}.S'
+              s = p.read_text()
+              assert f'.weak {symbol}' in s
+              p.write_text(replace_once(s, f'ENTRY({symbol})', f'\t.align 2\n{symbol}:'))
+          p = root / 'drivers/vservices/session.c'
+          s = p.read_text()
+          start = s.index('int vs_session_handle_message(')
+          end = s.index('EXPORT_SYMBOL_GPL(vs_session_handle_message);', start)
+          b = s[start:end]
+          b = replace_once(b, '\tstruct vs_transport *transport;\n', '')
+          b = replace_once(b, '\ttransport = session->transport;\n', '')
+          p.write_text(s[:start] + b + s[end:])
+          p = root / 'drivers/vservices/core_server.c'
+          s = p.read_text()
+          start = s.index('static int init_transport_resource_allocation(')
+          end = s.index('\n}', start)
+          b = s[start:end]
+          b = replace_once(b, '\tint err;', '\tunsigned int out_quota, in_quota;\n\tunsigned int out_notify, in_notify;\n\tint err;')
+          for func, field, var in [('get_quota_limits','quota_remaining','quota'),('get_notify_bits','notify_map_bits','notify')]:
+              pattern = rf'transport->vt->{func}\(transport,\s*&server->out_{field},\s*&server->in_{field}\);'
+              repl = f'transport->vt->{func}(transport, &out_{var}, &in_{var});\n\tserver->out_{field} = out_{var};\n\tserver->in_{field} = in_{var};'
+              b, n = re.subn(pattern, repl, b)
+              assert n == 1, func
+          p.write_text(s[:start] + b + s[end:])
+          print('All eight B18 fixes applied.')
+          PY
+          git -C kernel diff --check
+          git -C kernel diff > compatibility.patch
+      - name: Integrate pinned BakaSU source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd kernel
+          git clone https://github.com/Baka-SU/BakaSU.git KernelSU
+          git -C KernelSU checkout --detach "$BAKASU_REF"
+          test "$(git -C KernelSU rev-parse HEAD)" = "$BAKASU_REF"
+          git -C KernelSU rev-parse HEAD > ../bakasu-commit.txt
+          test ! -e drivers/kernelsu
+          ln -s ../KernelSU/kernel drivers/kernelsu
+          printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+      - name: Disable BakaSU preinit for boot diagnosis
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYFIX'
+          from pathlib import Path
+          p = Path('kernel/KernelSU/kernel/tools/code_generation/code_generation.mk')
+          s = p.read_text()
+          old = 'include $(KSU_SRC)/tools/code_generation/preinit_runner/preinit_runner.mk'
+          assert s.count(old) == 1, 'Unexpected BakaSU code generation rules'
+          p.write_text(s.replace(old, 'ccflags-y += -DKSU_NO_PREINIT'))
+          PYFIX
+          git -C kernel/KernelSU diff --check
+          git -C kernel/KernelSU diff > bakasu-compatibility.patch
+      - name: Apply manual hooks for ArrowOS 4.14
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('kernel')
+          def once(s, old, new):
+              assert s.count(old) == 1, repr(old)
+              return s.replace(old, new, 1)
+          def guard(code):
+              return '#ifdef CONFIG_KSU_MANUAL_HOOK\n' + code + '\n#endif\n'
+          def edit_func(s, sig, transform):
+              start = s.index('\n' + sig) + 1
+              end = s.index('\n}', start) + 2
+              return s[:start] + transform(s[start:end]) + s[end:]
+          p = root / 'fs/stat.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE4(newfstatat,'
+          marker = '#if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)'
+          decl = guard('extern int ksu_handle_stat(int *, const char __user **, int *);\nextern void ksu_handle_newfstat_ret(unsigned int *, struct stat __user **);\n#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\nextern void ksu_handle_fstat64_ret(unsigned long *, struct stat64 __user **);\n#endif')
+          s = once(s, marker, decl + '\n' + marker)
+          for sig in ('SYSCALL_DEFINE4(newfstatat,', 'SYSCALL_DEFINE4(fstatat64,'):
+              s = edit_func(s, sig, lambda b: once(b, '\terror = vfs_fstatat(', guard('\tksu_handle_stat(&dfd, &filename, &flag);') + '\terror = vfs_fstatat('))
+          for sig, hook in [('SYSCALL_DEFINE2(newfstat,','ksu_handle_newfstat_ret'),('SYSCALL_DEFINE2(fstat64,','ksu_handle_fstat64_ret')]:
+              s = edit_func(s, sig, lambda b: once(b, '\treturn error;', guard(f'\t{hook}(&fd, &statbuf);') + '\treturn error;'))
+          p.write_text(s)
+          p = root / 'fs/open.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE3(faccessat,'
+          s = edit_func(s, sig, lambda b: once(b, '\tif (mode & ~S_IRWXO)', guard('\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);') + '\tif (mode & ~S_IRWXO)'))
+          s = once(s, sig, guard('extern int ksu_handle_faccessat(int *, const char __user **, int *, int *);') + '\n' + sig)
+          p.write_text(s)
+          p = root / 'fs/exec.c'
+          s = p.read_text()
+          sig = 'static int do_execveat_common('
+          def exec_hook(b):
+              marker = '\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n'
+              b = once(b, marker, marker + '\n' + guard('\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);'))
+              marker = '\tputname(filename);\n\tif (displaced)\n\t\tput_files_struct(displaced);\n\treturn retval;'
+              b = once(b, marker, '\tif (displaced)\n\t\tput_files_struct(displaced);\n\tgoto out_ret;')
+              b = once(b, 'out_ret:\n\tputname(filename);', 'out_ret:\n' + guard('\tif (filename)\n\t\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);') + '\tputname(filename);')
+              return b
+          s = edit_func(s, sig, exec_hook)
+          s = once(s, sig, guard('extern int ksu_handle_execveat(int *, struct filename **, void *, void *, int *);\nextern int ksu_handle_post_execveat(int *, struct filename **, void *, void *, int *, int *);') + '\n' + sig)
+          p.write_text(s)
+          p = root / 'kernel/reboot.c'
+          s = p.read_text()
+          sig = 'SYSCALL_DEFINE4(reboot,'
+          s = edit_func(s, sig, lambda b: once(b, '\tint ret = 0;\n', '\tint ret = 0;\n\n' + guard('\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);')))
+          s = once(s, sig, guard('extern int ksu_handle_sys_reboot(int, int, unsigned int, void __user **);') + '\n' + sig)
+          p.write_text(s)
+          print('BakaSU manual hook source edits applied.')
+          PY
+          git -C kernel diff --check
+          git -C kernel diff > b19-source.patch
+      - name: IronFist Touch Engine V1
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYTOUCH'
+          from pathlib import Path
+          p = Path('kernel/drivers/input/touchscreen/nt36523/nt36xxx.c')
+          s = p.read_text()
+          def replace(old, new):
+              global s
+              assert s.count(old) == 1, old
+              s = s.replace(old, new, 1)
+          for mode in ('GET_DEF_VALUE', 'SET_CUR_VALUE'):
+              key = f'touch_mode[Touch_Game_Mode][{mode}]'
+              replace(key + ' = 0;', key + ' = 1;')
+          replace('nvt_mode >= Touch_Mode_NUM && nvt_mode < 0',
+                  'nvt_mode >= Touch_Mode_NUM || nvt_mode < 0')
+          replace('static void update_touchfeature_value_work(struct work_struct *work) {\n\tuint8_t ret = 0;',
+                  'static void update_touchfeature_value_work(struct work_struct *work) {\n\tint ret = 0;')
+          replace('static void nvt_game_mode_recovery(void)\n{',
+                  'static void nvt_game_mode_recovery(void)\n{\n'
+                  '\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_CUR_VALUE] = 0;\n'
+                  '\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][SET_CUR_VALUE] = 1;')
+          replace('bTouchIsAwake = 1;\n\tNVT_LOG("end\\n");',
+                  'bTouchIsAwake = 1;\n'
+                  '#ifdef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE\n'
+                  '\tnvt_set_cur_value(Touch_Game_Mode, 1);\n'
+                  '#endif\n\tNVT_LOG("end\\n");')
+          p.write_text(s)
+          p = Path('kernel/kernel/power/power.h')
+          s = p.read_text()
+          assert s.count('.mode = 0666,') == 1
+          p.write_text(s.replace('.mode = 0666,', '.mode = 0644,', 1))
+          print('IronFist Touch Engine V1 applied')
+          PYTOUCH
+          git -C kernel diff --check
+          git -C kernel diff > b23-source.patch
+      - name: IronFist B24 LZ4 ZRAM default
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PYZRAM'
+          from pathlib import Path
+          p = Path('kernel/drivers/block/zram/zram_drv.c')
+          s = p.read_text()
+          old = 'static const char *default_compressor = "lzo";'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'static const char *default_compressor = "lz4";', 1))
+          PYZRAM
+          git -C kernel diff --check
+          git -C kernel diff > b24-source.patch
+      - name: E2 scoped memory and GPU driver changes
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path('kernel')
+          def once(s,a,b):
+              assert s.count(a)==1,repr(a)
+              return s.replace(a,b,1)
+          # Native dedup was only compiled in E1; kzalloc left use_dedup false.
+          # Enable it for the primary zram0 only, still allowing ROM opt-out
+          # through the original use_dedup attribute before disksize is written.
+          p=root/'drivers/block/zram/zram_drv.c'
+          s=p.read_text()
+          old='\tdevice_id = ret;\n\n\tinit_rwsem(&zram->init_lock);'
+          new='\tdevice_id = ret;\n\n#ifdef CONFIG_ZRAM_DEDUP\n\t/* E2 experiment: enable on primary swap device only. */\n\tzram->use_dedup = (device_id == 0);\n#endif\n\tinit_rwsem(&zram->init_lock);'
+          p.write_text(once(s,old,new))
+          # Narrow backport of the Qualcomm event workqueue allocation check
+          # (LineageOS SM8150 398c2c39266481bd4822a62846351967bb80d6df,
+          # Kamal Agrawal) and high-priority fence event dispatch
+          # (fba5c4d1fe0967c853d52bcc8a2bab0820446954, Hareesh Gundu).
+          # Keep the same workqueue type; no real-time thread or GPU clock changes.
+          p=root/'drivers/gpu/msm/kgsl.c'
+          s=p.read_text()
+          start=s.index('int kgsl_device_platform_probe(struct kgsl_device *device)')
+          end=s.index('EXPORT_SYMBOL(kgsl_device_platform_remove);',start)
+          b=s[start:end]
+          old='\tdevice->events_wq = alloc_workqueue("kgsl-events",\n\t\tWQ_UNBOUND | WQ_MEM_RECLAIM | WQ_SYSFS, 0);\n\n'
+          b=once(b,old,'')
+          marker='\tif (!devm_request_mem_region(device->dev, device->reg_phys,'
+          new='\tdevice->events_wq = alloc_workqueue("kgsl-events",\n\t\tWQ_UNBOUND | WQ_MEM_RECLAIM | WQ_SYSFS | WQ_HIGHPRI, 0);\n\tif (!device->events_wq) {\n\t\tdev_err(device->dev, "Failed to allocate events workqueue\\n");\n\t\tstatus = -ENOMEM;\n\t\tgoto error_pwrctrl_close;\n\t}\n\n'
+          b=once(b,marker,new+marker)
+          cleanup='\tif (device->events_wq) {\n\t\tdestroy_workqueue(device->events_wq);\n\t\tdevice->events_wq = NULL;\n\t}\n'
+          b=once(b,'error_pwrctrl_close:\n\tkgsl_pwrctrl_close(device);','error_pwrctrl_close:\n'+cleanup+'\tkgsl_pwrctrl_close(device);')
+          b=once(b,'\tdestroy_workqueue(device->events_wq);\n\n\tkfree(device->dev->dma_parms);',cleanup+'\n\tkfree(device->dev->dma_parms);')
+          p.write_text(s[:start]+b+s[end:])
+          print('E2 source guards matched: zram primary default + KGSL event workqueue')
+          PY
+          git -C kernel diff --check
+          git -C kernel diff > e2-source.patch
+          cat > e2-credits.txt <<'EOF'
+          E2 (experimental, no physical test): ArrowOS pinned 1f9fa708d7f57bf5c4b62329c3129b47ac538af6 and V1 B24/E1 build recipe.
+          Native ZRAM dedup by Joonsoo Kim, enabled by default for zram0 with native pre-init opt-out. Potential memory/CPU overhead; no performance claim.
+          Native ZSTD optional algorithm; V1 LZ4 remains default. No active swap reset or writeback policy change.
+          Default CPU governor schedutil (existing vendor WALT implementation); ROM can override. No clock table changes.
+          GPU event workqueue allocation/error handling adapted from Kamal Agrawal, https://github.com/LineageOS/android_kernel_xiaomi_sm8150/commit/398c2c39266481bd4822a62846351967bb80d6df (event queue portion only).
+          GPU event worker high priority adapted from Hareesh Gundu, https://github.com/LineageOS/android_kernel_xiaomi_sm8150/commit/fba5c4d1fe0967c853d52bcc8a2bab0820446954.
+          No RT kthread backport, no changes to thermal, charger, touch, pen, display calibration, vendor blobs or AVB trust.
+          Remaining: reclaim/LMK and 4.14 stable patch review; charger vote interface verification before any changes; hardware/thermal/power validation.
+          EOF
+      - name: E3 exact-context stable memory race backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e3-memory-stable.py kernel --check
+          python3 scripts/v1-enhanced-e3-memory-stable.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- mm/zsmalloc.c mm/vmscan.c > e3-memory-stable.patch
+          test -s e3-memory-stable.patch
+          cat >> e2-credits.txt <<'EOF'
+          E3 memory-stability backports; exact-context replacements taken from Linux v4.14.336 against pinned ArrowOS 4.14.180.
+          Sultan Alsawaf: zsmalloc async free/page migration race, https://github.com/gregkh/linux/commit/2505a981114dcb715f8977b8433f7540854851d8
+          Miaohe Lin: zsmalloc isolated-page drain wakeup race, https://github.com/gregkh/linux/commit/afe8605ca45424629fdddfd85984b442c763dc47
+          Qian Cai: kswapd classzone/order access races, https://github.com/gregkh/linux/commit/5644e1fbbfe15ad06785502bbfe5751223e5841d
+          No LMK threshold or zsmalloc stats ABI changes. Memory stability fixes, not measured performance gains.
+          EOF
+      - name: E4 audited donor backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e4-donor-backports.py kernel --check
+          python3 scripts/v1-enhanced-e4-donor-backports.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- mm/zsmalloc.c drivers/block/zram/zram_drv.c drivers/gpu/msm/kgsl_sync.c > e4-cumulative-donor.patch
+          test -s e4-cumulative-donor.patch
+          cat >> e2-credits.txt <<'EOF'
+          E4 Mahiro GPU fence fast path by Sultan Alsawaf: https://github.com/utziacre/android_kernel_xiaomi_nabu/commit/07ceef1f94c8d761a39cc64a305d39244ba1e615
+          Mark-PK Tsai ZRAM aligned full-page copy adaptation: https://github.com/utziacre/android_kernel_xiaomi_nabu/commit/856c208826b01d6b2feff15f8900b9e6ddcc9866
+          Rokudo Yan stable zsmalloc compaction accounting adaptation: https://github.com/gregkh/linux/commit/2395928158059b8f9858365fce7713ce7fef62e4
+          Cumulative donor patch includes prior E2 and E3 hunks in affected files. Public zsmalloc stats layout retained, no hardware test or measured performance claim.
+          EOF
+      - name: E5 audited schedutil and FUSE corrections
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e5-sched-fuse.py kernel --check
+          python3 scripts/v1-enhanced-e5-sched-fuse.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- kernel/sched/cpufreq_schedutil.c fs/fuse/dev.c > e5-cpu-fuse.patch
+          test -s e5-cpu-fuse.patch
+          cat >> e2-credits.txt <<'EOF'
+          E5 John Dias schedutil cache correction: https://github.com/Rohail33/Realking_kernel_nabu/commit/c6d1ff96649b1d1a4ca7064be6247c0157d6f444
+          E5 Pradeep P V K FUSE abort error: https://github.com/utziacre/android_kernel_xiaomi_nabu/commit/71070edfaabc0a8a457f5c95a9c0b0a8524f67ca
+          EOF
+      - name: E6 reviewed stable swap and worker wakeup backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e6-swap-workqueue.py kernel --check
+          python3 scripts/v1-enhanced-e6-swap-workqueue.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- mm/swap_state.c kernel/workqueue.c > e6-swap-workqueue.patch
+          test -s e6-swap-workqueue.patch
+          cat >> e2-credits.txt <<'EOF'
+          E6 Qian Cai swapin_nr_pages data race: https://github.com/gregkh/linux/commit/d6c1f098f2a7ba62627c9bc17cda28f534ef9e4a
+          E6 Yunfeng Ye workqueue wakeup gating: https://github.com/gregkh/linux/commit/01341fbd0d8d4e717fc1231cdffe00343088ce0b
+          Both exact full hunks verified against pinned ArrowOS and Linux v4.14.336.
+          EOF
+      - name: E7 reviewed graphics fence and scheduler stable backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e7-fence-scheduler.py kernel --check
+          python3 scripts/v1-enhanced-e7-fence-scheduler.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- drivers/dma-buf/sync_file.c kernel/sched/core.c kernel/compat.c > e7-fence-scheduler.patch
+          test -s e7-fence-scheduler.patch
+          sh -n scripts/v1-enhanced-hypercolour.sh
+          cat >> e2-credits.txt <<'EOF'
+          E7 Jason Ekstrand graphics fence error cleanup: https://github.com/gregkh/linux/commit/ffe000217c5068c5da07ccb1c0f8cce7ad767435
+          E7 Vincent Donnefort same-CPU cache race: https://github.com/gregkh/linux/commit/42dc938a590c96eeb429e1830123fef2366d9c80
+          E7 Linus Torvalds affinity mask initialization native/compat: https://github.com/gregkh/linux/commit/6015b1aca1a233379625385feb01dd014aca60b5
+          Seven exact hunks matched pinned ArrowOS and Linux v4.14.336; no game input or clock changes.
+          EOF
+      - name: E8 reviewed SLUB and worker lifetime stable backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e8-memory-workqueue.py kernel --check
+          python3 scripts/v1-enhanced-e8-memory-workqueue.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- mm/slub.c kernel/workqueue.c > e8-memory-workqueue.patch
+          test -s e8-memory-workqueue.patch
+          cat >> e2-credits.txt <<'EOF'
+          E8 Jann Horn SLUB transaction ID on deactivation, 4.14 stable adaptation: https://github.com/gregkh/linux/commit/eeaa345e128515135ccb864c04482180c08e3259
+          E8 Chao Yu SLUB unique ID allocation failure handling: https://github.com/gregkh/linux/commit/7e9c323c52b379d261a72dc7bd38120a761a93cd
+          E8 Qian Cai SLUB_STATS stack buffer protection: https://github.com/gregkh/linux/commit/a68ee0573991e90af2f1785db309206408bad3e5
+          E8 Yang Yingliang unbound workqueue allocation failure lifetime: https://github.com/gregkh/linux/commit/b42b0bddcbc87b4c66f6497f66fc72d52b712aa7
+          EOF
+
+      - name: E9 reviewed FUSE and memory correctness stable backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e9-fuse-memory.py kernel --check
+          python3 scripts/v1-enhanced-e9-fuse-memory.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- fs/fuse/file.c fs/fuse/dir.c mm/memory.c mm/slub.c > e9-fuse-memory.patch
+          test -s e9-fuse-memory.patch
+          cat >> e2-credits.txt <<'EOF'
+          E9 FUSE ioctl int parameter size: https://github.com/gregkh/linux/commit/31070f6ccec09f3bd4f1e28cd1e592fa4f3ba0b6
+          E9 Miklos Szeredi FUSE parent inode lock annotation: https://github.com/gregkh/linux/commit/bda9a71980e083699a0360963c0135657b73f47a
+          E9 Hongxiang Lou and Miaohe Lin correct PTE unmap pointer: https://github.com/gregkh/linux/commit/90a3e375d324b2255b83e3dd29e99e2b05d82aaf
+          E9 Dongli Zhang SLUB freechain isolation: https://github.com/gregkh/linux/commit/52f23478081ae0dcdb95d1650ea1e7d52d586829
+          E9 required Eugeniu Rosca freechain correction, counted with original: https://github.com/gregkh/linux/commit/dc07a728d49cf025f5da2c31add438d839d076c0
+          EOF
+
+      - name: E10 reviewed scheduler correctness stable backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e10-scheduler.py kernel --check
+          python3 scripts/v1-enhanced-e10-scheduler.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- kernel/sched/fair.c > e10-scheduler.patch
+          test -s e10-scheduler.patch
+          cat >> e2-credits.txt <<'EOF'
+          E10 Odin Ugedal CFS signed bandwidth timer expiry: https://github.com/gregkh/linux/commit/72d0ad7cb5bad265adb2014dbe46c4ccb11afaba
+          E10 Vincent Guittot zero task_h_load guard and vendor misfit guard: https://github.com/gregkh/linux/commit/01cfcde9c26d8555f0e6e9aea9d6049f87683998
+          E10 Yicong Yang destination group balance mask: https://github.com/gregkh/linux/commit/0dd37d6dd33a9c23351e6115ae8cdac7863bc7de
+          EOF
+
+      - name: E11 reviewed page allocation and writeback stable backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e11-memory-writeback.py kernel --check
+          python3 scripts/v1-enhanced-e11-memory-writeback.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- mm/page_alloc.c fs/fs-writeback.c > e11-memory-writeback.patch
+          test -s e11-memory-writeback.patch
+          cat >> e2-credits.txt <<'EOF'
+          E11 bound PCP bulk page count: https://github.com/gregkh/linux/commit/88e8ac11d2ea3acc003cf01bb5a38c8aa76c3cfd
+          E11 page fragment order-0 fallback bounds: https://github.com/gregkh/linux/commit/dac22531bbd4af2426c4e29e05594415ccfa365d
+          E11 writeback progress accounting: https://github.com/gregkh/linux/commit/68f4c6eba70df70a720188bce95c85570ddfcc87
+          EOF
+
+      - name: E12 reviewed panel ESD IRQ enable-balance backport
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e12-panel-esd-irq.py kernel --check
+          python3 scripts/v1-enhanced-e12-panel-esd-irq.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- drivers/gpu/drm/msm/dsi-staging/dsi_panel.c > e12-panel-esd-irq.patch
+          test -s e12-panel-esd-irq.patch
+          cat >> e2-credits.txt <<'EOF'
+          E12 Nabu ESD IRQ enable-state check, adapted from utziacre/android_kernel_xiaomi_nabu (dsi_panel.c blob ddc8a47a48612bd583ed3edceed3b3d343d9de85); https://github.com/utziacre/android_kernel_xiaomi_nabu
+          EOF
+
+      - name: E13 reviewed FUSE safety and cache accounting backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e13-fuse-safety.py kernel --check
+          python3 scripts/v1-enhanced-e13-fuse-safety.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- fs/fuse/dev.c fs/fuse/dir.c fs/fuse/inode.c fs/fuse/xattr.c > e13-fuse-safety.patch
+          test -s e13-fuse-safety.patch
+          cat >> e2-credits.txt <<'EOF'
+          #29 fuse: Initialize beyond-EOF page contents before setting uptodate: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/fcb5aec66ce07e8329a51583b152150aa659236a
+          #30 ANDROID: fuse: Allocate zeroed memory for canonical path: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/a1c63b08672ac56e8b42d2cd968ae7032a18cc71
+          #31 fs: fuse: account fuse_inode slab memory as reclaimable: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/c1657f43b65099d04f5c672e1bc807497b700647
+          #32 fuse: use unsigned type for getxattr/listxattr size truncation: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/a5a11287ead5951b4549f86b5d2abcc44a5efd6b
+          Four unique 4.14 Nabu donor backports, five guarded hunks; E12 base retained. No FUSE protocol or mount policy changes.
+          EOF
+
+      - name: E14 reviewed FUSE direct I/O and CPU scheduler backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e14-fuse-scheduler.py kernel --check
+          python3 scripts/v1-enhanced-e14-fuse-scheduler.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- fs/fuse/dev.c fs/fuse/file.c fs/fuse/fuse_i.h kernel/sched/cpupri.c kernel/sched/cpufreq_schedutil.c > e14-fuse-scheduler.patch
+          test -s e14-fuse-scheduler.patch
+          cat >> e2-credits.txt <<'EOF'
+          #33 FUSE direct-I/O pipe buffer lifetime: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/0ab55e14cf5fd40c39109969c8b04a25870f5d1e
+          #34 CPUpri highest RT priority off-by-one: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/128ea7b1fdfadedccd6d283175821da18b9f0137
+          #35 Schedutil stale utilization timestamp: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/e93d73452b6e71499494aa38ed59cd102f5f8f52
+          Three distinct 4.14 Nabu donor fixes, six guarded hunks. No clock tables, governor thresholds, thermal limits, profile or FUSE protocol changes.
+          EOF
+
+      - name: E15 reviewed UFS and block PM accounting plus ZRAM error handling
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e15-storage-pm.py kernel --check
+          python3 scripts/v1-enhanced-e15-storage-pm.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- drivers/scsi/ufs/ufshcd.c block/blk-core.c block/elevator.c include/linux/blkdev.h drivers/block/zram/zram_drv.c > e15-storage-pm.patch
+          test -s e15-storage-pm.patch
+          cat >> e2-credits.txt <<'EOF'
+          #36 UFS clock gating block-request ref balance: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/56e0026c206d4c416e835fd578bd6635c18d7a1d
+          #37 Block runtime PM pending-request accounting: https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/f9dbebef38d42d25a05ec2536c689894ade5c1c8
+          #38 ZRAM writeback sysfs terminal error reporting (adapted to preserve successful byte-count return): https://github.com/dev-harsh1998/android_kernel_xiaomi_nabu/commit/a315b4e3e3c901b5373c82ed652105a795e538ce
+          Three distinct 4.14 Nabu donor fixes, seven guarded hunks. No backing device, writeback policy, UFS clock table, mount flags, thermal or profile changes. Physical storage regression testing remains required.
+          EOF
+
+      - name: E16 reviewed EXT4 correctness backports
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e16-ext4-stable.py kernel --check
+          python3 scripts/v1-enhanced-e16-ext4-stable.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- fs/ext4/extents.c fs/ext4/xattr.c fs/ext4/migrate.c > e16-ext4-stable.patch
+          test -s e16-ext4-stable.patch
+
+      - name: E17 reviewed EXT4 journal and directory fixes
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 scripts/v1-enhanced-e17-ext4-correctness.py kernel --check
+          python3 scripts/v1-enhanced-e17-ext4-correctness.py kernel
+          git -C kernel diff --check
+          git -C kernel diff -- fs/ext4/namei.c fs/ext4/inode.c fs/ext4/mballoc.c > e17-ext4-correctness.patch
+          test -s e17-ext4-correctness.patch
+          cat >> e2-credits.txt <<'E17CREDITS'
+          E17: four source-reviewed EXT4 fixes; donor dev-harsh1998/android_kernel_xiaomi_nabu
+          #43 839f30000100e2b3fb252f1755c4434cad12da0c ext4: make sure the first directory block is not a hole
+          #44 5a0581e18a4b83fc0931a64224872c539457d2cd ext4: fix incorrect tid assumption in ext4_wait_for_tail_page_commit()
+          #45 668cfe934e0081e60581269d5afab127489cdfda ext4: avoid excessive credit estimate in ext4_tmpfile()
+          #46 fb37e57b6e2f8217b201737f10af809289674469 ext4: fix wrong unit use in ext4_mb_find_by_goal
+          E17CREDITS
+
+      - name: Configure compiler cache
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$CCACHE_DIR"
+          ccache --max-size=2G
+          ccache --zero-stats
+          ccache --show-config
+      - name: Configure and compile
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH=/usr/lib/llvm-14/bin:$PATH
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          clang --version | tee compiler.txt
+          printf 'int test(void) { return 0; }\n' > /tmp/test.c
+          clang --target=aarch64-linux-gnu -fintegrated-as -fstack-protector-strong -ffreestanding -c /tmp/test.c -o /tmp/test.o
+          llvm-readelf -h /tmp/test.o
+          cd kernel
+          mkdir -p out
+          cp ../arrow_kernel_config.txt out/.config
+          scripts/config --file out/.config \
+            -e KSU -e KSU_MANUAL_HOOK -d KSU_TRACEPOINT_HOOK -d KSU_SUSFS \
+            -e KSU_MANUAL_HOOK_AUTO_SETUID_HOOK -e KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
+            -e KSU_MANUAL_HOOK_AUTO_INPUT_HOOK -e KALLSYMS -e KALLSYMS_ALL \
+            -d KSU_DEBUG -d KSU_DISABLE_MANAGER -d KSU_DISABLE_POLICY
+          # Diagnostic SELinux mode: preserve original command line and policy support.
+          scripts/config --file out/.config \
+            --set-str LOCALVERSION "-IronV1-Enhanced-E17" -d LOCALVERSION_AUTO \
+            -e SECURITY_SELINUX -e SECURITY_SELINUX_DEVELOP \
+            --set-str CMDLINE "ramoops_memreserve=4M"
+          scripts/config --file out/.config -e ZRAM -e CRYPTO_LZ4 -e ZRAM_DEDUP -e CRYPTO_ZSTD
+          scripts/config --file out/.config -d CPU_FREQ_DEFAULT_GOV_PERFORMANCE -e CPU_FREQ_DEFAULT_GOV_SCHEDUTIL
+          args=(O=out ARCH=arm64 LOCALVERSION= CC="ccache clang --target=aarch64-linux-gnu" LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip HOSTCC=clang HOSTCXX=clang++ CROSS_COMPILE=/usr/bin/aarch64-linux-gnu- CROSS_COMPILE_ARM32=/usr/bin/arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- SHELL=/bin/bash KCFLAGS=-fintegrated-as KAFLAGS=-fintegrated-as)
+          make "${args[@]}" olddefconfig 2>&1 | tee ../config.log
+          for opt in ZRAM ZRAM_DEDUP CRYPTO_LZ4 CRYPTO_ZSTD CPU_FREQ_DEFAULT_GOV_SCHEDUTIL CPU_FREQ_GOV_SCHEDUTIL SCHED_WALT PSI QCOM_KGSL THERMAL KSU KSU_MANUAL_HOOK KALLSYMS_ALL KSU_MANUAL_HOOK_AUTO_SETUID_HOOK KSU_MANUAL_HOOK_AUTO_INITRC_HOOK KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
+            grep -qx "CONFIG_${opt}=y" out/.config
+          done
+          ! grep -q '^CONFIG_KSU_SUSFS=y' out/.config
+          ! grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' out/.config
+          ! grep -q '^CONFIG_CPU_BIG_ENDIAN=y' out/.config
+          grep -qx 'CONFIG_LOCALVERSION="-IronV1-Enhanced-E17"' out/.config
+          grep -qx 'CONFIG_SECURITY_SELINUX_DEVELOP=y' out/.config
+          grep -qx 'CONFIG_CMDLINE_EXTEND=y' out/.config
+          ! grep -q 'androidboot.selinux=permissive' out/.config
+          diff -u ../arrow_kernel_config.txt out/.config > ../config-diff.txt || true
+          timeout 15m make "${args[@]}" V=1 prepare 2>&1 | tee ../prepare.log
+          make "${args[@]}" -j"$(nproc)" arch/arm64/lib/memcpy.o arch/arm64/lib/memmove.o arch/arm64/lib/memset.o arch/arm64/crypto/aes-ce.o drivers/vservices/session.o drivers/vservices/core_server.o fs/stat.o fs/open.o fs/exec.o kernel/reboot.o 2>&1 | tee ../preflight.log
+          # Compile the modified targets during the full build; no unsupported
+          # config or symbol changes are accepted.
+          # Generate real kernel and SELinux headers through their normal Kbuild rules.
+          # A standalone drivers/kernelsu/ build does not generate these prerequisites.
+          {
+            make "${args[@]}" V=1 init/version.o
+            make "${args[@]}" V=1 security/selinux/avc.o
+            for header in include/generated/compile.h security/selinux/flask.h security/selinux/av_permissions.h; do
+              test -s "out/$header"
+              ls -l "out/$header"
+            done
+          } 2>&1 | tee ../bakasu-headers.log
+          # Build BakaSU separately before the full kernel.
+          make "${args[@]}" -j"$(nproc)" V=1 drivers/kernelsu/ 2>&1 | tee ../bakasu-preflight.log
+          test ! -e out/drivers/kernelsu/preinit/runner.elf
+          test ! -e out/drivers/kernelsu/preinit/blob.o
+          echo 'Preflight passed with BakaSU preinit disabled.'
+          make "${args[@]}" -j"$(nproc)" Image 2>&1 | tee ../build.log
+          test -s out/arch/arm64/boot/Image
+          make "${args[@]}" -s kernelrelease | tee ../kernel-release.txt
+          grep -qx '4.14.180-IronV1-Enhanced-E17' ../kernel-release.txt
+          sha256sum out/arch/arm64/boot/Image | tee ../sha256.txt
+          llvm-readelf -h out/vmlinux > ../kernel-elf.txt
+          llvm-nm out/vmlinux > ../kernel-symbols.txt
+          grep -E ' [Tt] (ksu_handle_execveat|ksu_handle_post_execveat|ksu_handle_sys_reboot)$' ../kernel-symbols.txt | tee ../bakasu-symbols.txt
+          for sym in ksu_handle_execveat ksu_handle_post_execveat ksu_handle_sys_reboot; do
+            grep -Eq " [Tt] ${sym}$" ../bakasu-symbols.txt
+          done
+          rm ../kernel-symbols.txt
+          ls -lh out/arch/arm64/boot/Image
+      - name: Package E17 for temporary boot only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p ref deliver
+          gh release download vB24-beta --repo Shivamprakash190/Iron-Kernel-Nabu --pattern IronFist-B24-Working-boot.img --dir ref
+          printf '%s\n' '700e8ee25bfde9081673bfe9db43edaff2df7e53ee87b7030c197df08dd4ae63  ref/IronFist-B24-Working-boot.img' | sha256sum -c -
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/LineageOS/android_external_avb/fcf79925eb230fd8b773bec492659025b3a3d1da/avbtool.py -o avbtool.py
+          test "$(git hash-object avbtool.py)" = da9d77002e3432291790ca3e497ee4df98d909f8
+          python3 - <<'PY'
+          import struct,hashlib,gzip
+          from pathlib import Path
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          align=lambda n:(n+4095)//4096*4096
+          pad=lambda b:b+bytes(align(len(b))-len(b))
+          ref=Path('ref/IronFist-B24-Working-boot.img').read_bytes()
+          new=Path('kernel/out/arch/arm64/boot/Image').read_bytes()
+          assert sha(new)==Path('sha256.txt').read_text().split()[0]
+          assert b'Linux version 4.14.180-IronV1-Enhanced-E17 ' in new
+          assert new[56:60]==b'ARMd' and ref[:8]==b'ANDROID!'
+          oldk,r,os,h=struct.unpack_from('<4I',ref,8)
+          assert h==1580 and struct.unpack_from('<I',ref,40)[0]==3
+          assert oldk==37515776 and r==26841504
+          ram=ref[4096+align(oldk):4096+align(oldk)+r]
+          assert sha(ram)=='bce73bb7267d58be0feeccfd82f0dbeb77fb709e807613fa19be21ab1d30d8a8'
+          cfg=gzip.decompress(new[new.index(b'IKCFG_ST')+8:new.index(b'IKCFG_ED',new.index(b'IKCFG_ST')+8)]).decode().splitlines()
+          for option in ('ZRAM_DEDUP','CRYPTO_LZ4','CRYPTO_ZSTD','CPU_FREQ_DEFAULT_GOV_SCHEDUTIL','SCHED_WALT','PSI','QCOM_KGSL','THERMAL','KSU'):
+              assert 'CONFIG_'+option+'=y' in cfg,option
+          head=bytearray(ref[:4096]); struct.pack_into('<I',head,8,len(new))
+          img=bytes(head)+pad(new)+pad(ram)
+          assert len(img)<134217728-65536
+          Path('deliver/IronV1-Enhanced-E17-test.img').write_bytes(img)
+          PY
+          python3 avbtool.py add_hash_footer --image deliver/IronV1-Enhanced-E17-test.img --partition_size 134217728 --partition_name boot --algorithm NONE --hash_algorithm sha256 --prop com.android.build.boot.os_version:13 --prop com.android.build.boot.fingerprint:Xiaomi/arrow_nabu/nabu:13/TQ1A.230105.001.A2/15592:userdebug/release-keys
+          ln deliver/IronV1-Enhanced-E17-test.img deliver/boot.img
+          python3 avbtool.py verify_image --image deliver/boot.img | tee deliver/avb-verify.txt
+          rm deliver/boot.img
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct,hashlib,json
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          align=lambda n:(n+4095)//4096*4096
+          b=Path('deliver/IronV1-Enhanced-E17-test.img').read_bytes()
+          ref=Path('ref/IronFist-B24-Working-boot.img').read_bytes()
+          new=Path('kernel/out/arch/arm64/boot/Image').read_bytes()
+          k,r,_,h=struct.unpack_from('<4I',b,8)
+          assert len(b)==len(ref)==134217728 and h==1580 and k==len(new)
+          assert b[:8]==ref[:8] and b[12:4096]==ref[12:4096]
+          assert b[4096:4096+k]==new
+          oldk=struct.unpack_from('<I',ref,8)[0]
+          ram=b[4096+align(k):4096+align(k)+r]
+          assert ram==ref[4096+align(oldk):4096+align(oldk)+r]
+          assert b[-64:-60]==b'AVBf'
+          _,_,extent,offset,size=struct.unpack_from('>IIQQQ',b,len(b)-60)
+          assert extent==4096+align(k)+align(r) and extent<=offset and offset+size<=len(b)-64
+          assert b[offset:offset+4]==b'AVB0'
+          report={'image_sha256':sha(b),'kernel_sha256':sha(new),'ramdisk_sha256':sha(ram),'image_bytes':len(b),'physical_boot_tested':False,'permanent_flash_approved':False,'unsigned_avb':'NONE'}
+          Path('deliver/structure.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(report)
+          PY
+          cp e2-credits.txt e3-memory-stable.patch e4-cumulative-donor.patch e5-cpu-fuse.patch e6-swap-workqueue.patch e7-fence-scheduler.patch e8-memory-workqueue.patch e9-fuse-memory.patch e10-scheduler.patch e11-memory-writeback.patch e12-panel-esd-irq.patch e13-fuse-safety.patch e14-fuse-scheduler.patch e15-storage-pm.patch e16-ext4-stable.patch e17-ext4-correctness.patch compiler.txt deliver/
+          cp scripts/v1-enhanced-hypercolour.sh deliver/hypercolour.sh
+          cat > deliver/README.txt <<'EOF'
+          Iron V1 Enhanced E17 internal development candidate; not a stable release.
+          Xiaomi Pad 5 nabu, ArrowOS 13 with matching B24 vendor/ramdisk.
+          Use only temporary fastboot boot on unlocked device after backup.
+          Do not flash boot, vbmeta or change security policy. Image unsigned.
+          E17 requires exact-whitelist companion support; do not replace the current Toolbox with an older build.
+          E17 has no physical testing or performance results yet. E16 boot/root, SELinux Enforcing, pen detection and Toolbox normal mode confirmed by user; keep E16 as fallback.
+          E17 inherits E16 and adds four guarded EXT4 fixes (#43–46): first-directory-block validation, zero journal transaction ID handling, temporary-file credit calculation and block/cluster conversion. No mount or filesystem format changes.
+          Optional hypercolour.sh requires manual apply after status and root/device/ROM checks; use restore to revert. No game device-model spoofing, resolution or FPS override; E6/E5 touch engine and Toolbox settings preserved. No verified FPS uplift.
+          EOF
+          (cd deliver && sha256sum IronV1-Enhanced-E17-test.img > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Upload temporary boot development candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: IronV1-Enhanced-E17-INTERNAL-TEMPORARY-BOOT-ONLY
+          path: deliver/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Collect diagnostics
+        if: always()
+        shell: bash
+        run: |
+          ccache -s > cache-stats.txt 2>&1 || true
+          for log in config.log prepare.log preflight.log bakasu-headers.log bakasu-preflight.log build.log; do
+            if [ -f "$log" ]; then
+              echo "=== $log ==="
+              grep -nE 'error:|fatal error:|undefined reference|unrecognized option|Error [12]|\*\*\*' "$log" || true
+            fi
+          done > errors.txt
+          cat errors.txt
+          cat cache-stats.txt
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ironfist-arrow-clang14-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: IronV1-Enhanced-E17-RAW-NOT-FLASHABLE
+          path: |
+            source-commit.txt
+            bakasu-commit.txt
+            compiler.txt
+            compatibility.patch
+            b19-source.patch
+            b23-source.patch
+            b24-source.patch
+            e2-source.patch
+            e2-credits.txt
+            e3-memory-stable.patch
+            e4-cumulative-donor.patch
+            e5-cpu-fuse.patch
+            e6-swap-workqueue.patch
+            e7-fence-scheduler.patch
+            e8-memory-workqueue.patch
+            e9-fuse-memory.patch
+            e10-scheduler.patch
+            e11-memory-writeback.patch
+            e12-panel-esd-irq.patch
+            e13-fuse-safety.patch
+            e14-fuse-scheduler.patch
+            e15-storage-pm.patch
+            e16-ext4-stable.patch
+            e17-ext4-correctness.patch
+            bakasu-compatibility.patch
+            bakasu-headers.log
+            bakasu-preflight.log
+            config.log
+            config-diff.txt
+            prepare.log
+            preflight.log
+            build.log
+            errors.txt
+            cache-stats.txt
+            kernel-release.txt
+            kernel-elf.txt
+            bakasu-symbols.txt
+            sha256.txt
+            kernel/out/.config
+            kernel/out/Module.symvers
+            kernel/out/arch/arm64/boot/Image
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
+          
