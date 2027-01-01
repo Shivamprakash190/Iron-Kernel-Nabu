@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Iron Connect</title>
+<style>
+:root{font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;color:#172723;background:#f4f6f4;--green:#135b48;--muted:#687a72;--line:#dbe4dd}
+*{box-sizing:border-box}body{margin:0}button,input,textarea{font:inherit}button,a,input,textarea{touch-action:manipulation}button{cursor:pointer}button:disabled{opacity:.5;cursor:wait}button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #85bfae;outline-offset:2px}
+.top{background:#0d3029;color:#e9f8ef;padding:18px 5%;display:flex;align-items:center;justify-content:space-between;gap:14px}
+.brand{display:flex;align-items:center;gap:12px;font-size:19px;font-weight:750;letter-spacing:-.45px}.mark{width:35px;height:35px;background:#bef0ce;color:#163b2c;border-radius:11px;display:grid;place-items:center;font-weight:850;font-size:16px}
+.top p{margin:0;color:#b7d1c0;font-size:12px}.top button{background:transparent;color:#cce4d5;border:1px solid #517268;padding:8px 12px;border-radius:8px}
+main{max-width:1120px;margin:0 auto;padding:35px 24px 60px}h1,h2,p{margin:0}h1{font-size:clamp(25px,4vw,37px);line-height:1.15;letter-spacing:-1.25px}h2{font-size:19px;letter-spacing:-.4px}
+.lead{color:var(--muted);margin-top:7px}.pair{max-width:460px;margin:45px auto 0;padding:30px}.panel{background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 3px 18px #19382b07}
+.pair label{display:block;font-weight:600;margin-top:20px;margin-bottom:6px}.pair input{width:100%;padding:12px;border:1px solid #cbd7cf;border-radius:9px;background:#fbfdfb}.pair input#code{font-family:ui-monospace,monospace;letter-spacing:1.5px;text-transform:uppercase}.pair .primary{margin-top:20px;width:100%}
+.primary,.secondary,.danger,.download{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid transparent;border-radius:9px;padding:10px 15px;font-weight:650;text-decoration:none;font-size:14px;white-space:nowrap}
+.primary{background:var(--green);color:white}.primary:hover{background:#0c4838}.secondary,.download{background:#f0f6f1;border-color:#d9e6db;color:#174d3b}.danger{background:transparent;border-color:#e7d9d6;color:#984339}
+.notice{background:#fcf3db;border:1px solid #eedca7;border-radius:10px;padding:11px 14px;margin:18px 0;color:#6e531e;font-size:13px}
+.status{display:flex;gap:7px;align-items:center;background:#e5f5e8;color:#25523b;border-radius:99px;padding:6px 12px;font-size:13px;font-weight:600}.dot{width:8px;height:8px;background:#55a774;border-radius:50%}.offline .dot{background:#d08f49}.offline{background:#f5e6d1;color:#76501e}
+.hero{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:18px}
+.grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:16px;align-items:start}.side{display:grid;gap:16px}.head{display:flex;justify-content:space-between;align-items:start;gap:12px;margin-bottom:16px}.muted{color:var(--muted);font-size:13px}
+.drop{border:1.5px dashed #b1c6b6;border-radius:13px;background:#f6faf6;padding:24px 12px;text-align:center;margin-bottom:16px}.drop.drag{border-color:#135b48;background:#e9f7e9}.drop strong{display:block;margin:0 0 4px;font-size:16px}.drop .primary{margin-top:13px}
+.icon{width:37px;height:37px;display:grid;place-items:center;border-radius:10px;background:#dceee2;color:#1c5a40;margin:0 auto 12px;font-size:24px;font-weight:bold}.meter{height:7px;background:#edf1ec;border-radius:12px;overflow:hidden;margin:9px 0}.meter>div{background:#4f9871;height:100%;width:0;transition:width .2s}
+.files{display:flex;flex-direction:column}.file{display:flex;align-items:center;gap:10px;padding:14px 0;border-bottom:1px solid #edf0ed}.file:last-child{border-bottom:0}.fileicon{width:35px;height:40px;border-radius:7px;background:#eaf1e9;color:#397252;display:grid;place-items:center;flex-shrink:0;font-weight:750}.details{flex:1;min-width:0}.name{font-weight:650;overflow-wrap:anywhere}.actions{display:flex;flex-wrap:wrap;gap:5px}.actions>*{padding:7px 10px;font-size:12px}.empty{text-align:center;padding:22px 0;color:var(--muted);font-size:14px}
+textarea{width:100%;resize:vertical;min-height:110px;background:#f9fbf9;border:1px solid #d4ded5;border-radius:9px;padding:11px;margin:7px 0 10px;color:#192e25}
+.buttons{display:flex;gap:7px;flex-wrap:wrap}.textpreview{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7faf7;padding:12px;border-radius:9px;max-height:180px;overflow:auto;color:#263e31;margin:9px 0}.devices{display:grid;gap:10px}.device{display:flex;align-items:center;gap:8px;font-weight:550}.device .muted{margin-left:auto}.device .dot.inactive{background:#acb5ae}
+.pairing-code{font-family:ui-monospace,monospace;font-weight:750;font-size:19px;letter-spacing:1px;background:#f0f6f1;padding:10px 12px;border-radius:9px;margin:10px 0;overflow-wrap:anywhere}
+.url{font-size:14px;overflow-wrap:anywhere}.url a{color:#135b48}.foot{font-size:12px;color:#687a72;margin:22px 0}.error{color:#aa3328;font-size:13px;min-height:1.2em;margin:10px 0 0}.good{color:#246a45}.hidden,[hidden]{display:none!important}#toast{position:fixed;bottom:15px;left:50%;transform:translateX(-50%);padding:12px 16px;background:#173b2e;color:white;max-width:min(90%,540px);border-radius:10px;z-index:3;box-shadow:0 4px 20px #14291c33}
+@media(max-width:760px){main{padding:24px 14px 45px}.grid{grid-template-columns:1fr}.panel{padding:17px}.hero{align-items:flex-start;flex-direction:column}.pair{margin:20px auto}.file{align-items:flex-start;flex-wrap:wrap}.file .actions{padding-left:45px}.top{padding:14px 16px}}
+</style>
+</head>
+<body>
+<header class="top"><div class="brand"><div class="mark">IC</div><div>Iron Connect<p>Link beta · Local device bridge</p></div></div><button id="logout" hidden>Disconnect</button></header>
+<main>
+<section id="pair" class="panel pair">
+<h1>Connect a device</h1><p class="lead">Enter the pairing code shown on your PC.</p>
+<div class="notice" id="pairWarning">This connection uses HTTP, which is not encrypted. Use a trusted private network only.</div>
+<form id="pairForm">
+<label for="device">Device name</label><input id="device" maxlength="48" autocomplete="off" placeholder="My tablet" required>
+<label for="code">Pairing code</label><input id="code" maxlength="23" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX" required>
+<button class="primary" id="pairBtn" type="submit">Connect to PC</button>
+<p id="pairError" class="error" role="alert"></p>
+</form></section>
+<section id="dashboard" hidden>
+<div class="hero"><div><h1 id="welcome">Connected devices</h1><p class="lead">Move files and text between your tablet and PC.</p></div><div class="status" id="status"><span class="dot"></span><span id="statusText">Connected</span></div></div>
+<div class="notice" id="httpWarning">PC dashboard stays on this computer. Android APK connects through encrypted certificate-pinned HTTPS.</div>
+<section id="workspace" class="panel" hidden style="margin-bottom:16px">
+<div class="head"><div><h2>Independent Android workspace</h2><p class="muted">Run Android apps on an independent PC display while the tablet screen remains available.</p></div></div>
+<p class="muted">Authorize USB debugging or Android 11+ Wireless debugging on your tablet. Only use your trusted PC. Pairing for the APK and ADB are separate.</p>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0"><input id="adbPair" placeholder="Pairing IP:port" aria-label="ADB pairing address" style="padding:9px;max-width:180px"><input id="adbCode" placeholder="6-digit code" aria-label="ADB pairing code" inputmode="numeric" maxlength="6" style="padding:9px;max-width:120px"><button class="secondary" id="adbPairBtn">Pair ADB</button></div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0"><input id="adbConnect" placeholder="Connection IP:port" aria-label="ADB connection address" style="padding:9px;max-width:180px"><button class="secondary" id="adbConnectBtn">Connect wireless</button><button class="secondary" id="adbDisconnectBtn">Disconnect ADB</button><button class="secondary" id="adbRefresh">Find USB / Wi-Fi devices</button></div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0"><select id="adbDevices" aria-label="Android device" style="padding:9px;max-width:100%"><option value="">Select authorized device</option></select><button class="secondary" id="appRefresh">Load Android apps</button><select id="adbApps" aria-label="Android apps" style="padding:9px;max-width:100%"><option value="com.iron.connect">Iron Workspace (APK)</option><option value="org.telegram.messenger">Telegram</option><option value="com.whatsapp">WhatsApp</option><option value="com.google.android.youtube">YouTube</option></select></div>
+<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px"><select id="resolution" aria-label="Virtual display resolution" style="padding:8px"><option value="1280x720/200">720p · Low resource use</option><option value="1600x900/240" selected>900p · Balanced</option><option value="1920x1080/240">1080p · High quality</option></select><label><input type="checkbox" id="fullscreen" checked> Full screen</label><label><input type="checkbox" id="audio"> Duplicate device audio (experimental)</label></div>
+<div class="buttons"><button class="primary" id="openWorkspace">Open selected app independently</button><button class="secondary" id="openMirror">Mirror tablet screen</button></div><div id="adbStatus" class="muted" role="status" style="margin-top:10px"></div><p class="muted" style="margin-top:9px">No-audio mode preserves tablet sound. Some apps may move to the main display, refuse virtual displays or block protected content. Calls and separate audio routing are not guaranteed.</p></section>
+<div class="grid">
+<section class="panel"><div class="head"><div><h2>Shared files</h2><p class="muted">Send or download from either device.</p></div><span class="muted" id="used">0 B / 64 GiB</span></div>
+<div class="drop" id="drop"><div class="icon">↑</div><strong>Send files</strong><p class="muted">Choose or drop files here · Up to 32 GiB each</p><button class="primary" id="choose">Choose files</button><input type="file" id="fileInput" multiple hidden></div>
+<div id="uploadProgress" hidden><div class="muted" id="progressLabel">Sending…</div><div class="meter"><div id="bar"></div></div></div>
+<div class="files" id="files"></div><p class="muted">Files are held on the PC for this session. Download anything you want to keep before stopping the bridge.</p></section>
+<div class="side">
+<section class="panel"><div class="head"><div><h2>Shared clipboard</h2><p class="muted">Paste text here, then send it to your other device.</p></div></div><textarea id="noteInput" placeholder="Type or paste text…" aria-label="Text to send" maxlength="65536"></textarea><div class="buttons"><button class="primary" id="sendNote">Send text</button></div><div id="received" hidden><div class="head" style="margin:18px 0 0"><strong>Received text</strong><span class="muted" id="noteWho"></span></div><div class="textpreview" id="notePreview"></div><div class="buttons"><button class="secondary" id="copyNote">Copy text</button><button class="danger" id="clearNote">Clear shared text</button></div></div></section>
+<section class="panel"><div class="head"><h2>Devices</h2><span class="muted" id="deviceCount"></span></div><div id="devices" class="devices"></div></section>
+<section class="panel" id="pairDetails" hidden><h2>Pair your Android APK</h2><p class="muted">Enter the IP, pairing code and certificate fingerprint in Iron Connect on the tablet.</p><div class="pairing-code" id="pairCode"></div><div id="urls"></div><p class="muted" style="margin-top:12px">Certificate fingerprint (first 32 hex characters)</p><div class="pairing-code" id="pairPin" style="font-size:14px"></div><button class="secondary" id="copyPair" style="margin-top:12px">Copy pairing code</button></section>
+</div>
+</div>
+<p class="foot">Iron Connect 0.3 beta · No root, no cloud relay. Keep the PC host window open.</p>
+</section>
+</main>
+<div id="toast" role="status" hidden></div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let current=null, polling=false, sending=false, timer, toastTimer;
+const status=(message,ok)=>{$("statusText").textContent=message;$("status").classList.toggle("offline",!ok)};
+function toast(message){$("toast").textContent=message;$("toast").hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").hidden=true,5500)}
+function human(n){const units=["B","KiB","MiB","GiB"];let i=0;while(n>=1024&&i<3){n/=1024;i++}return (i?n.toFixed(n>=100?0:1):n)+" "+units[i]}
+function el(tag,text,cls){const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node}
+async function api(path,payload){const opt=payload===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)};const res=await fetch(path,{...opt,cache:"no-store"});let data;try{data=await res.json()}catch{throw new Error("Bridge returned an unexpected response.")}
+if(!res.ok){const err=new Error(data.error||"Request failed");err.status=res.status;throw err}return data}
+function showPair(){current=null;$("pair").hidden=false;$("dashboard").hidden=true;$("logout").hidden=true}
+function showDashboard(s){current=s;$("pair").hidden=true;$("dashboard").hidden=false;$("logout").hidden=false;status("Connected",true);
+$("welcome").textContent=s.device;$("httpWarning").hidden=s.tls;$("used").textContent=human(s.used)+" / "+human(s.totalLimit);
+const files=$("files");files.replaceChildren();if(!s.files.length)files.append(el("div","No shared files yet.","empty"));
+for(const f of [...s.files].reverse()){const row=el("div",null,"file");row.append(el("div","FILE","fileicon"));const details=el("div",null,"details");details.append(el("div",f.name,"name"),el("div",human(f.size)+" · "+f.device,"muted"));row.append(details);
+const actions=el("div",null,"actions"),download=el("a","Download","download");download.href="/api/file/"+encodeURIComponent(f.id);download.download=f.name;
+const del=el("button","Remove","danger");del.onclick=async()=>{if(confirm("Remove "+f.name+" from the shared files?"))try{await api("/api/delete",{id:f.id});await refresh()}catch(e){toast(e.message)}};actions.append(download,del);row.append(actions);files.append(row)}
+const devices=$("devices");devices.replaceChildren();const active=s.devices.filter(d=>d.active).length;$("deviceCount").textContent=active+" active";
+for(const d of s.devices){const row=el("div",null,"device");row.append(el("span",null,"dot"+(d.active?"":" inactive")),el("span",d.name),el("span",(d.active?"Online":"Idle")+(d.battery!=null?" · "+d.battery+"%":""),"muted"));devices.append(row)}
+$("received").hidden=!s.note.text;$("notePreview").textContent=s.note.text;$("noteWho").textContent=s.note.device;
+$("workspace").hidden=!s.pairing;$("pairDetails").hidden=!s.pairing;if(s.pairing){$("pairPin").textContent=(s.pairing.pin||"").slice(0,32).match(/.{1,4}/g)?.join("-")||"";$("pairCode").textContent=s.pairing.code.match(/.{1,4}/g).join("-");const urls=$("urls");urls.replaceChildren();for(const url of s.pairing.urls){urls.append(el("div",url,"url"))}if(!s.pairing.urls.length)urls.append(el("div","Find your PC IPv4 address with ipconfig and use port "+s.pairing.nativePort+".","muted"))}
+}
+async function refresh(){if(polling||document.hidden)return;polling=true;try{const s=await api("/api/state");showDashboard(s)}catch(e){if(e.status===401){showPair()}else{if(current)status("Connection lost",false);else $("pairError").textContent="Could not reach the PC bridge."}}finally{polling=false}}
+$("pairForm").onsubmit=async e=>{e.preventDefault();$("pairBtn").disabled=true;$("pairError").textContent="";try{await api("/api/pair",{code:$("code").value,device:$("device").value});$("code").value="";await refresh()}catch(e){$("pairError").textContent=e.message}finally{$("pairBtn").disabled=false}};
+$("logout").onclick=async()=>{try{await api("/api/logout",{});showPair();toast("Disconnected.")}catch(e){toast(e.message)}};
+$("sendNote").onclick=async()=>{try{await api("/api/note",{text:$("noteInput").value});$("noteInput").value="";await refresh();toast("Text sent.")}catch(e){toast(e.message)}};
+$("clearNote").onclick=async()=>{if(confirm("Clear the shared text from every device?"))try{await api("/api/note",{text:""});await refresh()}catch(e){toast(e.message)}};
+async function copy(value){if(!value)return;try{if(navigator.clipboard && window.isSecureContext){await navigator.clipboard.writeText(value);toast("Copied.");return}}catch{}
+const t=document.createElement("textarea");t.value=value;t.style.position="fixed";t.style.left="-1000px";document.body.append(t);t.select();let copied=false;try{copied=document.execCommand("copy")}catch{}t.remove();if(copied){toast("Copied.")}else{const target=$("noteInput");target.value=value;target.focus();target.select();toast("Text selected. Use your device's Copy command.")}}
+$("copyNote").onclick=()=>copy(current?.note?.text);$("copyPair").onclick=()=>copy($("pairCode").textContent);
+$("choose").onclick=()=>$("fileInput").click();$("fileInput").onchange=()=>{sendFiles([...$("fileInput").files]);$("fileInput").value=""};
+for(const ev of ["dragenter","dragover"]){$("drop").addEventListener(ev,e=>{e.preventDefault();$("drop").classList.add("drag")})}
+for(const ev of ["dragleave","drop"]){$("drop").addEventListener(ev,e=>{e.preventDefault();$("drop").classList.remove("drag")})}
+$("drop").ondrop=e=>{e.preventDefault();sendFiles([...e.dataTransfer.files])};
+async function sendFiles(files){if(sending||!files.length||!current)return;sending=true;$("choose").disabled=true;$("uploadProgress").hidden=false;let count=0;
+for(const f of files){if(f.size>current.limit){toast(f.name+" is larger than 32 GiB.");continue}try{await sendFile(f);count++}catch(e){toast(f.name+": "+e.message);break}}
+sending=false;$("choose").disabled=false;$("uploadProgress").hidden=true;await refresh();if(count)toast(count+" file"+(count===1?"":"s")+" sent.")}
+function sendFile(file){return new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();xhr.open("POST","/api/upload");xhr.setRequestHeader("Content-Type","application/octet-stream");xhr.setRequestHeader("X-File-Name",encodeURIComponent(file.name));xhr.upload.onprogress=e=>{$("bar").style.width=e.lengthComputable?Math.round(e.loaded/e.total*100)+"%":"0%";$("progressLabel").textContent="Sending "+file.name+" · "+human(e.loaded)+" / "+human(file.size)};xhr.onload=()=>{if(xhr.status>=200&&xhr.status<300)resolve();else{let msg="Transfer failed";try{msg=JSON.parse(xhr.responseText).error||msg}catch{}reject(new Error(msg))}};xhr.onerror=()=>reject(new Error("Connection interrupted"));xhr.ontimeout=()=>reject(new Error("Transfer timed out"));xhr.timeout=86400000;$("bar").style.width="0%";$("progressLabel").textContent="Sending "+file.name;xhr.send(file)})}
+$("device").value=/Android/i.test(navigator.userAgent)?"My tablet":/Windows/i.test(navigator.userAgent)?"Windows PC":"My device";
+$("pairWarning").hidden=location.protocol==="https:";
+const fragment=location.hash.slice(1);if(/^[0-9a-fA-F]{16}$/.test(fragment)){$("code").value=fragment;history.replaceState(null,"",location.pathname);if(location.hostname==="127.0.0.1"){$("device").value="PC";$("pairForm").requestSubmit()}}
+async function adbAction(data){$("adbStatus").textContent="Working…";try{const out=await api("/api/desktop",data);$("adbStatus").textContent=out.message||"Done";return out}catch(e){$("adbStatus").textContent=e.message;return null}}
+$("adbPairBtn").onclick=async()=>{const code=$("adbCode").value;$("adbCode").value="";await adbAction({op:"pair",address:$("adbPair").value,code})};
+$("adbConnectBtn").onclick=()=>adbAction({op:"connect",address:$("adbConnect").value});$("adbDisconnectBtn").onclick=()=>adbAction({op:"disconnect",address:$("adbConnect").value});
+$("adbRefresh").onclick=async()=>{const out=await adbAction({op:"devices"});if(!out)return;const list=$("adbDevices");list.replaceChildren(new Option("Select authorized device",""));for(const d of out.devices){const item=new Option(d.serial+" · "+d.state,d.serial);item.disabled=d.state!=="device";list.append(item)}if(list.options.length===2&&!list.options[1].disabled)list.selectedIndex=1;$("adbStatus").textContent=out.devices.length+" device(s) found."};
+$("appRefresh").onclick=async()=>{const out=await adbAction({op:"apps",serial:$("adbDevices").value});if(!out)return;const list=$("adbApps");list.replaceChildren();for(const p of out.apps)list.append(new Option(p,p));$("adbStatus").textContent=out.apps.length+" launchable packages."};
+function launchApp(mirror){const serial=$("adbDevices").value;if(!serial){$("adbStatus").textContent="Find and select an authorized device first.";return}adbAction({op:"launch",serial,package:$("adbApps").value,resolution:$("resolution").value,audio:$("audio").checked,fullscreen:$("fullscreen").checked,mirror})}
+$("openWorkspace").onclick=()=>launchApp(false);$("openMirror").onclick=()=>launchApp(true);
+refresh();timer=setInterval(refresh,4000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
+</script>
+</body>
+</html>
